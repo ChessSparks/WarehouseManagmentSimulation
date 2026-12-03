@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Warehouse System</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <aside id="hud">
+      <header>
+        <div class="logo">▦</div>
+        <div>
+          <h1>Warehouse System</h1>
+          <p id="inventory">Loading…</p>
+        </div>
+      </header>
+
+      <section>
+        <h2>Find location</h2>
+        <form id="search">
+          <input id="search-input" list="locations" placeholder="e.g. B-07-3 or DOCK-02" autocomplete="off" />
+          <button type="submit">Go</button>
+        </form>
+        <datalist id="locations"></datalist>
+      </section>
+
+      <section id="selection"></section>
+
+      <section>
+        <h2>Forklift FL-01</h2>
+        <div id="status"></div>
+        <div class="row">
+          <button id="btn-auto" class="toggle">Auto mode</button>
+          <button id="btn-home">Return home</button>
+          <button id="btn-follow" class="toggle">Follow</button>
+        </div>
+        <label class="slider">Sim speed <input id="speed" type="range" min="0.5" max="5" step="0.5" value="1" /><span id="speed-val">1×</span></label>
+      </section>
+
+      <section>
+        <h2>Tasks <button id="btn-clear" class="link">clear queue</button></h2>
+        <ol id="tasks"></ol>
+      </section>
+
+      <section>
+        <h2>View</h2>
+        <div class="row">
+          <button id="btn-labels" class="toggle on">Labels</button>
+          <button id="btn-lanes" class="toggle on">Lanes</button>
+          <button id="btn-overview">Overview</button>
+        </div>
+      </section>
+
+      <section class="log-section">
+        <h2>Log</h2>
+        <ul id="log"></ul>
+      </section>
+    </aside>
+
+    <div id="hint" hidden></div>
+    <div id="tooltip" hidden></div>
+    <div id="loading">Loading models…</div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

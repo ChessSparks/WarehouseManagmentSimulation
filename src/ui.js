@@ -1,0 +1,306 @@
+import * as THREE from 'three';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+export function setupUI({ scene, camera, renderer, controls, layout, forklift, cfg }) {
+  let dispatcher = null;
+  let hovered = null;
+  let selected = null;
+  let moveSource = null;
+  let follow = false;
+  let simTime = 0;
+  let uiTimer = 0;
+  const lastFollowPos = new THREE.Vector3();
+  let fly = null;
+  let overview = null;
+  let lastTasksHtml = '';
+
+  const ui = { simSpeed: 1 };
+
+  // ---------------------------------------------------------------- logging
+  ui.log = (msg) => {
+    const m = Math.floor(simTime / 60), s = Math.floor(simTime % 60);
+    const li = document.createElement('li');
+    li.innerHTML = `<b>${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}</b>${esc(msg)}`;
+    const log = $('log');
+    log.prepend(li);
+    while (log.children.length > 120) log.lastChild.remove();
+  };
+
+  // ---------------------------------------------------------------- search
+  $('locations').innerHTML = layout.slots.map((s) => `<option value="${s.label}">`).join('');
+  $('search').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('search-input').value.trim().toUpperCase();
+    const slot = layout.slotByLabel.get(q);
+    if (!slot) {
+      ui.log(`Location "${q}" not found`);
+      return;
+    }
+    select(slot);
+    focusSlot(slot);
+    $('search-input').blur();
+  });
+
+  // ---------------------------------------------------------------- picking
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const tooltip = $('tooltip');
+  let downAt = null;
+
+  function pick(e) {
+    ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObjects(layout.hitMeshes, false)[0];
+    return hit ? hit.object.userData.slot : null;
+  }
+
+  const el = renderer.domElement;
+  el.addEventListener('pointermove', (e) => {
+    hovered = pick(e);
+    if (hovered) {
+      tooltip.hidden = false;
+      tooltip.style.left = `${e.clientX + 14}px`;
+      tooltip.style.top = `${e.clientY + 14}px`;
+      tooltip.innerHTML = `<b>${hovered.label}</b> &nbsp;${statusBadge(hovered)}`;
+    } else tooltip.hidden = true;
+    el.style.cursor = hovered ? 'pointer' : '';
+  });
+  el.addEventListener('pointerleave', () => {
+    hovered = null;
+    tooltip.hidden = true;
+  });
+  el.addEventListener('pointerdown', (e) => (downAt = [e.clientX, e.clientY]));
+  el.addEventListener('pointerup', (e) => {
+    if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+    const slot = pick(e);
+    if (moveSource) {
+      if (slot) {
+        const err = dispatcher.add({ type: 'move', from: moveSource, to: slot });
+        if (err) ui.log(err);
+      }
+      setMoveSource(null);
+      if (slot) select(slot);
+      return;
+    }
+    select(slot);
+  });
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      setMoveSource(null);
+      select(null);
+    }
+  });
+
+  function select(slot) {
+    selected = slot;
+    renderSelection(true);
+  }
+
+  function setMoveSource(slot) {
+    moveSource = slot;
+    $('hint').hidden = !slot;
+    if (slot) $('hint').textContent = `Moving ${slot.label}: click an empty location (Esc to cancel)`;
+  }
+
+  // ---------------------------------------------------------------- selection panel
+  function statusBadge(s) {
+    if (s.reserved) return '<span class="badge res">RESERVED</span>';
+    if (s.pallet) return `<span class="badge full">${esc(s.sku)}</span>`;
+    return '<span class="badge empty">EMPTY</span>';
+  }
+
+  let lastSelHtml = '';
+  function renderSelection(force) {
+    const s = selected;
+    let html;
+    if (!s) {
+      html = `<h2>Location</h2><p class="muted">Click a shelf or dock spot in the 3D view.</p>`;
+    } else {
+      const desc =
+        s.kind === 'rack'
+          ? `<span>Aisle</span><span>${s.aisle}</span>
+             <span>Bay</span><span>${String(s.bay).padStart(2, '0')} (${s.side === 'L' ? 'left / odd' : 'right / even'} side)</span>
+             <span>Level</span><span>${s.level} — ${s.height.toFixed(2)} m</span>`
+          : `<span>Area</span><span>Shipping / receiving dock</span>`;
+      const busy = s.reserved;
+      const btns = [];
+      if (s.pallet && !busy) {
+        if (s.kind === 'rack') btns.push('<button class="primary" data-act="pick">Pick → dock</button>');
+        else btns.push('<button class="primary" data-act="putaway">Put away</button>');
+        btns.push('<button data-act="moveto">Move to…</button>');
+      }
+      btns.push('<button data-act="goto">Drive here</button>', '<button data-act="focus">Zoom</button>');
+      html = `<h2>Location</h2>
+        <div class="sel-label">${s.label}</div>
+        <div class="kv">${desc}<span>Status</span><span>${statusBadge(s)}</span></div>
+        <div class="row">${btns.join('')}</div>`;
+    }
+    if (force || html !== lastSelHtml) {
+      $('selection').innerHTML = html;
+      lastSelHtml = html;
+    }
+  }
+
+  $('selection').addEventListener('click', (e) => {
+    const act = e.target.dataset?.act;
+    if (!act || !selected) return;
+    const s = selected;
+    let err = null;
+    if (act === 'pick') {
+      const to = dispatcher.pickTarget();
+      err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'No free dock spot';
+    } else if (act === 'putaway') {
+      const to = dispatcher.putawayTarget();
+      err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'No free rack location';
+    } else if (act === 'moveto') {
+      setMoveSource(s);
+    } else if (act === 'goto') {
+      err = dispatcher.add({ type: 'goto', to: s });
+    } else if (act === 'focus') {
+      focusSlot(s);
+    }
+    if (err) ui.log(err);
+    renderSelection(true);
+  });
+
+  // ---------------------------------------------------------------- controls panel
+  const toggle = (id, on) => $(id).classList.toggle('on', on);
+  $('btn-auto').onclick = () => {
+    dispatcher.auto = !dispatcher.auto;
+    toggle('btn-auto', dispatcher.auto);
+    ui.log(`Auto mode ${dispatcher.auto ? 'ON' : 'OFF'}`);
+  };
+  $('btn-home').onclick = () => dispatcher.add({ type: 'home' });
+  $('btn-follow').onclick = () => {
+    follow = !follow;
+    toggle('btn-follow', follow);
+    if (follow) {
+      fly = null;
+      const off = camera.position.clone().sub(controls.target).setLength(14);
+      off.y = Math.max(off.y, 7);
+      controls.target.copy(forklift.position);
+      camera.position.copy(forklift.position).add(off);
+      lastFollowPos.copy(forklift.position);
+    }
+  };
+  $('speed').oninput = (e) => {
+    ui.simSpeed = Number(e.target.value);
+    $('speed-val').textContent = `${ui.simSpeed}×`;
+  };
+  $('btn-clear').onclick = () => dispatcher.cancelAll();
+  $('btn-labels').onclick = () => {
+    layout.labelGroup.visible = !layout.labelGroup.visible;
+    toggle('btn-labels', layout.labelGroup.visible);
+  };
+  $('btn-lanes').onclick = () => {
+    layout.lanes.visible = !layout.lanes.visible;
+    toggle('btn-lanes', layout.lanes.visible);
+  };
+  $('btn-overview').onclick = () => {
+    if (overview) flyTo(overview.pos, overview.target);
+  };
+  $('tasks').addEventListener('click', (e) => {
+    const id = Number(e.target.dataset?.cancel);
+    if (id) dispatcher.cancel(id);
+  });
+
+  // ---------------------------------------------------------------- camera helpers
+  function flyTo(pos, target) {
+    setFollowOff();
+    fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos.clone(), t1: target.clone(), k: 0 };
+  }
+  function setFollowOff() {
+    follow = false;
+    toggle('btn-follow', false);
+  }
+  function focusSlot(s, instant = false) {
+    const target = s.pos.clone().add(new THREE.Vector3(0, 0.7, 0));
+    const node = layout.graph.get(s.node).pos;
+    const away = node.clone().sub(s.pos).setY(0).normalize();
+    const side = new THREE.Vector3(-away.z, 0, away.x);
+    // racks: stay inside the aisle (don't end up in the opposite rack)
+    const back = s.kind === 'rack' ? cfg.aisleWidth / 2 + cfg.rackDepth / 2 + 1.3 : 5.5;
+    const pos = target.clone().addScaledVector(away, back).addScaledVector(side, 2.2).add(new THREE.Vector3(0, 1.0, 0));
+    if (instant) {
+      camera.position.copy(pos);
+      controls.target.copy(target);
+    } else flyTo(pos, target);
+  }
+  ui.saveOverview = () => (overview = { pos: camera.position.clone(), target: controls.target.clone() });
+
+  // ---------------------------------------------------------------- per-frame
+  const slotMat = (s) => {
+    const m = layout.hitMats;
+    const act = dispatcher?.active;
+    if (s === moveSource) return m.source;
+    if (s === selected) return m.selected;
+    if (act && (s === act.from || s === act.to)) return m.target;
+    if (s === hovered) return m.hover;
+    return m.hidden;
+  };
+
+  ui.update = (dt) => {
+    simTime += dt * ui.simSpeed;
+    for (const s of layout.slots) s.hit.material = slotMat(s);
+
+    if (fly) {
+      fly.k = Math.min(1, fly.k + dt / 0.9);
+      const e = fly.k < 0.5 ? 2 * fly.k * fly.k : 1 - Math.pow(-2 * fly.k + 2, 2) / 2;
+      camera.position.lerpVectors(fly.p0, fly.p1, e);
+      controls.target.lerpVectors(fly.t0, fly.t1, e);
+      if (fly.k >= 1) fly = null;
+    }
+    if (follow) {
+      const d = forklift.position.clone().sub(lastFollowPos);
+      camera.position.add(d);
+      controls.target.add(d);
+      lastFollowPos.copy(forklift.position);
+    }
+
+    uiTimer -= dt;
+    if (uiTimer > 0) return;
+    uiTimer = 0.2;
+
+    const rack = layout.rackSlots;
+    const used = rack.filter((s) => s.pallet).length;
+    const dockUsed = layout.dockSlots.filter((s) => s.pallet).length;
+    $('inventory').textContent =
+      `${cfg.aisles.length} aisles · ${rack.length} rack locations · ${used} occupied (${Math.round((used / rack.length) * 100)}%) · dock ${dockUsed}/${layout.dockSlots.length}`;
+
+    const node = layout.graph.get(forklift.node);
+    $('status').innerHTML = `
+      <div class="state">${esc(forklift.state)}</div>
+      <div class="kv">
+        <span>Near</span><span>${esc(node?.name ?? '—')}</span>
+        <span>Load</span><span>${forklift.load ? `<span class="badge full">${esc(forklift.load.sku)}</span>` : '—'}</span>
+        <span>Forks</span><span>${forklift.lift.toFixed(2)} m</span>
+        <span>Driven</span><span>${forklift.odometer.toFixed(0)} m · ${dispatcher.completed} tasks done</span>
+      </div>`;
+
+    const items = [];
+    if (dispatcher.active) items.push(`<li class="active">▶ ${esc(dispatcher.active.text)}</li>`);
+    for (const t of dispatcher.tasks) items.push(`<li>${esc(t.text)}<button data-cancel="${t.id}">×</button></li>`);
+    const html = items.join('') || '<li class="muted">No tasks</li>';
+    if (html !== lastTasksHtml) $('tasks').innerHTML = lastTasksHtml = html;
+
+    renderSelection(false);
+  };
+
+  ui.attach = (d) => {
+    dispatcher = d;
+    renderSelection(true);
+    // URL options, e.g. ?auto&speed=3
+    const q = new URLSearchParams(location.search);
+    if (q.has('auto')) $('btn-auto').click();
+    const focus = layout.slotByLabel.get((q.get('focus') || '').toUpperCase());
+    if (focus) setTimeout(() => (select(focus), focusSlot(focus, true)));
+    if (q.has('speed')) {
+      $('speed').value = q.get('speed');
+      $('speed').dispatchEvent(new Event('input'));
+    }
+  };
+
+  return ui;
+}

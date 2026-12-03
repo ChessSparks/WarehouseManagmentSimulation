@@ -1,0 +1,21 @@
+{
+  "aisles": ["A", "B", "C", "D"],
+  "baysPerRow": 8,
+  "bayWidth": 2.7,
+  "rackDepth": 1.1,
+  "rackHeight": 6.2,
+  "levels": [0, 1.6, 3.2, 4.8],
+  "aisleWidth": 4.0,
+  "backToBackGap": 0.3,
+  "crossAisleWidth": 5.0,
+  "occupancy": 0.6,
+  "forklift": {
+    "speed": 3.0,
+    "creep": 0.7,
+    "accel": 1.6,
+    "turnSpeed": 1.5,
+    "liftSpeed": 0.8,
+    "travelHeight": 0.1,
+    "travelLoaded": 0.2
+  }
+}
