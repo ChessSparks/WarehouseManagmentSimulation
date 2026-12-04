@@ -36,6 +36,7 @@ export class Dispatcher {
       if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;
       if (from === to) return 'Source and destination are the same';
       if (to.kind === 'empties' && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
+      if (from.sku === 'EMPTY' && to.kind !== 'empties' && this.L.emptySlot) return `Empty pallets always go to ${this.L.emptySlot.label}`;
       if (to.kind === 'empties' && to.stack.length >= to.capacity) return `${to.label} is full`;
       if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has ${from.boxesLeft} cartons: the robot empties it first`;
       from.reserved = to.reserved = true;
@@ -65,6 +66,7 @@ export class Dispatcher {
   }
 
   update() {
+    this._emptyPallets();
     if (this.active || this.f.busy) return;
     if (!this.tasks.length && this.auto) this._autoTask();
     const t = this.tasks.shift();
@@ -209,19 +211,26 @@ export class Dispatcher {
     return e && !e.reserved && e.stack.length < e.capacity ? e : null;
   }
 
-  _autoTask() {
+  /**
+   * Runs always, with or without Auto mode: an empty pallet on the robot's pallet position is
+   * taken to the empty-pallet area as the forklift's next task, and a full stack there is collected.
+   */
+  _emptyPallets() {
     const e = this.L.emptySlot;
-    // a full stack of empty pallets is collected (e.g. by a truck)
-    if (e && !e.reserved && e.stack.length >= e.capacity) {
+    if (!e) return;
+    if (!e.reserved && e.stack.length >= e.capacity) {
       for (const p of e.stack) p.removeFromParent();
       e.stack = [];
       this.onLog(`${e.label}: stack of empty pallets collected`);
     }
-    // 1. take the empty pallet away from the robot
-    const empty = this.freeSlots('station', true).find((s) => s.boxesLeft === 0);
-    const to = empty && this.emptiesTarget();
-    if (to) return this.add({ type: 'move', from: empty, to });
-    // 2. bring a full pallet to the robot
+    for (const s of this.freeSlots('station', true)) {
+      if (s.boxesLeft > 0 || !this.emptiesTarget()) continue;
+      if (!this.add({ type: 'move', from: s, to: e })) this.tasks.unshift(this.tasks.pop()); // do it next
+    }
+  }
+
+  _autoTask() {
+    // bring a full pallet to the robot (empties are handled in _emptyPallets)
     const feedTo = this.stationTarget();
     const feedFrom = feedTo && this.stationSource();
     if (feedFrom) this.add({ type: 'move', from: feedFrom, to: feedTo });

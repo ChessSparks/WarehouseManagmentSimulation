@@ -9,6 +9,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   let selected = null;
   let moveSource = null;
   let follow = false;
+  let chase = false; // third-person camera behind the forklift
   let simTime = 0;
   let uiTimer = 0;
   const lastFollowPos = new THREE.Vector3();
@@ -136,7 +137,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           btns.push('<button class="primary" data-act="feed">→ Robot (PAL-01)</button>');
         }
         if (s.kind === 'station' && !s.boxesLeft) btns.push('<button class="primary" data-act="empties">Empty → EMPTY-PAL</button>');
-        if (s.kind !== 'station' || !s.boxesLeft) btns.push('<button data-act="moveto">Move to…</button>');
+        if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft)) btns.push('<button data-act="moveto">Move to…</button>');
       }
       btns.push('<button data-act="goto">Drive here</button>', '<button data-act="focus">Zoom</button>');
       html = `<h2>Location</h2>
@@ -188,6 +189,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     toggle('btn-follow', follow);
     if (follow) {
       fly = null;
+      setChase(false);
       const off = camera.position.clone().sub(controls.target).setLength(14);
       off.y = Math.max(off.y, 7);
       controls.target.copy(forklift.position);
@@ -211,6 +213,28 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   $('btn-overview').onclick = () => {
     if (overview) flyTo(overview.pos, overview.target);
   };
+  $('btn-topdown').onclick = () => {
+    // fit the whole floor plan into the part of the screen the panel doesn't cover
+    const b = layout.bounds;
+    const hud = $('hud').getBoundingClientRect().right + 12;
+    const free = Math.max(0.3, (innerWidth - hud) / innerWidth);
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const w = (b.xMax - b.xMin) * 1.06, d = (b.zMax - b.zMin) * 1.06;
+    const h = Math.max(d / 2 / t, w / 2 / (t * camera.aspect * free));
+    const visibleW = 2 * h * t * camera.aspect;
+    const target = layout.center.clone().add(new THREE.Vector3(-(hud / innerWidth / 2) * visibleW, 0, 0));
+    flyTo(target.clone().add(new THREE.Vector3(0, h, 0.01)), target);
+  };
+  $('btn-chase').onclick = () => setChase(!chase);
+  function setChase(on) {
+    chase = on;
+    toggle('btn-chase', on);
+    if (on) {
+      fly = null;
+      follow = false;
+      toggle('btn-follow', false);
+    }
+  }
   if (!line) $('station-section').hidden = true;
   $('btn-feed').onclick = () => {
     const to = dispatcher.stationTarget();
@@ -254,6 +278,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   function setFollowOff() {
     follow = false;
     toggle('btn-follow', false);
+    setChase(false);
   }
   function focusSlot(s, instant = false) {
     const target = s.pos.clone().add(new THREE.Vector3(0, 0.7, 0));
@@ -291,6 +316,15 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       camera.position.lerpVectors(fly.p0, fly.p1, e);
       controls.target.lerpVectors(fly.t0, fly.t1, e);
       if (fly.k >= 1) fly = null;
+    }
+    if (chase) {
+      // behind and above the forklift, looking past it in the direction of the forks
+      const fwd = new THREE.Vector3(Math.sin(forklift.yaw), 0, Math.cos(forklift.yaw));
+      const want = forklift.position.clone().addScaledVector(fwd, -6.5).setY(3.6);
+      const look = forklift.position.clone().addScaledVector(fwd, 3).setY(1.2);
+      const k = 1 - Math.exp(-dt * 3.5);
+      camera.position.lerp(want, k);
+      controls.target.lerp(look, k);
     }
     if (follow) {
       const d = forklift.position.clone().sub(lastFollowPos);

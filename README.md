@@ -44,7 +44,7 @@ Along the front wall: the pallet position `PAL-01`, a six-axis robot arm with a 
 4. The **CTU** at the end reaches out with its telescopic fork and pulls the front carton onto its handler. The handler then lifts it to one of its **6 places**.
 5. With all 6 places full, the CTU drives to the handover point and moves the cartons one by one onto the **AMR's** rack (3 levels × 2). Then it returns to the conveyor. While it is away, cartons queue up on the conveyor. When the robot's spot is taken, the robot waits.
 6. The loaded AMR drives through the **PRODUCTION** door (it opens and closes) to the production hall/warehouse. After `amr.awayTime` it comes back empty. If the CTU arrives while the AMR is away, it waits.
-7. Once the last carton is picked, the forklift takes the empty pallet to the empty-pallet area `EMPTY-PAL`. Empties are stacked there up to `emptyStackMax` high, and in Auto mode a full stack is collected. Then the forklift brings the next full pallet.
+7. As soon as the last carton is picked, the forklift's next task is to take the empty pallet to the empty-pallet area `EMPTY-PAL`. This happens always, with or without Auto mode. Empty pallets cannot be moved anywhere else. Empties are stacked there up to `emptyStackMax` high, and a full stack is collected. In Auto mode the forklift then brings the next full pallet.
 
 Station settings are in `warehouse.config.json` under `station`: conveyor length and speed, robot speeds, vacuum time, CTU and AMR speeds, and the AMR's time away.
 
@@ -53,6 +53,7 @@ The yellow floor lines are a graph: a dock lane, a front and a back cross aisle,
 
 ### Using it
 - Hover or click a shelf, or type a location in **Find location**.
+- **View** section: **Overview**, **Top-down** (whole floor plan from above), **Forklift cam** (third-person camera behind the forklift), plus Labels / Lanes toggles.
 - **→ Robot (PAL-01)** (full rack pallet), **Empty → EMPTY-PAL** (empty pallet on `PAL-01`), **Move to…** (then click an empty location), **Drive here**.
 - **Depalletizing station** panel: **Feed pallet** (fetch any full rack pallet), **Hold CTU** (keep the CTU away, so cartons back up and the robot stops), **View** (cycles: robot, CTU at the conveyor end, CTU → AMR handover).
 - **Auto mode** keeps the station running: it takes empty pallets away and brings full ones.
