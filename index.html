@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Warehouse System</title>
+    <link rel="icon" type="image/png" href="/codel-logo.png" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -74,7 +75,15 @@
 
     <div id="hint" hidden></div>
     <div id="tooltip" hidden></div>
-    <div id="loading">Loading models…</div>
+    <div id="loading">
+      <div class="ld-box">
+        <img class="ld-logo" src="/codel-logo.png" alt="CODEL Solutions" />
+        <div class="ld-name">CODEL <span>SOLUTIONS</span></div>
+        <div class="ld-title">Warehouse Management Simulation</div>
+        <div class="ld-bar"><i id="ld-fill"></i></div>
+        <div class="ld-msg" id="ld-msg">Loading models…</div>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -9,6 +9,9 @@ import { Dispatcher } from './dispatcher.js';
 import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
 
+const MIN_LOADING_MS = 3000; // the loading screen shows at least this long
+const loadStart = performance.now();
+
 async function main() {
   // ---------------------------------------------------------------- renderer / scene
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -46,15 +49,25 @@ async function main() {
       return g.scene;
     });
   let rack, pallet, forkliftModel, robot, conveyor, ctu, amr, cartRack, deskRack, trolley;
+  const names = ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu', 'amr', 'cart_rack', 'DeskRack', 'trolley'];
+  const fill = document.getElementById('ld-fill');
+  const msg = document.getElementById('ld-msg');
+  let done = 0;
+  const progress = (label) => {
+    if (fill) fill.style.width = `${Math.round((done / (names.length + 1)) * 100)}%`;
+    if (msg) msg.textContent = label;
+  };
+  progress('Loading models…');
   try {
     [rack, pallet, forkliftModel, robot, conveyor, ctu, amr, cartRack, deskRack, trolley] = await Promise.all(
-      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu', 'amr', 'cart_rack', 'DeskRack', 'trolley'].map(load),
+      names.map((n) => load(n).then((m) => (done++, progress(`Loading models… ${done}/${names.length}`), m))),
     );
   } catch (e) {
-    document.getElementById('loading').innerHTML =
-      'Could not load the Blender models.<br>Run <code>npm run models</code> to export them, then reload.';
+    if (msg) msg.innerHTML = 'Could not load the Blender models.<br>Run <code>npm run models</code> to export them, then reload.';
     throw e;
   }
+  progress('Building the warehouse…');
+  await new Promise((r) => requestAnimationFrame(() => r())); // let the message show
 
   // ---------------------------------------------------------------- world
   const layout = buildWarehouse(scene, cfg, { rack, pallet, deskRack }, renderer);
@@ -81,7 +94,7 @@ async function main() {
   let ui = null;
   const log = (msg) => ui?.log(msg);
   const line = layout.station
-    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu, amr, cartRack, trolley }, cfg: cfg.station, onLog: log })
+    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu, amr, cartRack, trolley, pallet }, cfg: cfg.station, onLog: log })
     : null;
 
   ui = setupUI({ scene, camera, renderer, controls, layout, forklift, line, cfg });
@@ -98,7 +111,11 @@ async function main() {
     renderer.setSize(innerWidth, innerHeight);
   });
 
-  document.getElementById('loading').remove();
+  // the loading screen stays at least 3 s, then goes away at once (no fade)
+  if (fill) fill.style.width = '100%';
+  if (msg) msg.textContent = 'Ready';
+  const loading = document.getElementById('loading');
+  setTimeout(() => loading.remove(), Math.max(0, MIN_LOADING_MS - (performance.now() - loadStart)));
   ui.log('System online. Click a shelf, or switch on Auto mode.');
 
   // ---------------------------------------------------------------- loop

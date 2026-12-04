@@ -33,11 +33,16 @@ export class Dispatcher {
     const { from, to } = task;
     if (from?.kind === 'prod' || to?.kind === 'prod') return 'Production locations are served by the AMR, not the forklift';
     if (task.type === 'move') {
-      if (!from?.pallet || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
+      const stackFrom = from?.kind === 'empties';
+      if (!(from?.pallet || (stackFrom && from.stack.length)) || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
+      if (stackFrom && to?.kind !== 'palletizer') return `Empty pallets from ${from.label} only go to the palletizing position`;
+      if (to?.kind === 'palletizer' && !stackFrom && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
+      if (from.kind === 'palletizer' && from.placed > 0 && !this.line?.pal?.full) return `${from.label} is still being stacked`;
+      if (stackFrom) task.sku = 'EMPTY';
       if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;
       if (from === to) return 'Source and destination are the same';
       if (to.kind === 'empties' && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
-      if (from.sku === 'EMPTY' && to.kind !== 'empties' && this.L.emptySlot) return `Empty pallets always go to ${this.L.emptySlot.label}`;
+      if (from.sku === 'EMPTY' && to.kind !== 'empties' && to.kind !== 'palletizer' && this.L.emptySlot) return `Empty pallets always go to ${this.L.emptySlot.label}`;
       if (to.kind === 'empties' && to.stack.length >= to.capacity) return `${to.label} is full`;
       if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has ${from.boxesLeft} cartons: the robot empties it first`;
       from.reserved = to.reserved = true;
@@ -95,6 +100,7 @@ export class Dispatcher {
     if (task.type === 'move') {
       const { from, to } = task;
       if (to.kind === 'empties') to.height = to.stack.length * PALLET_H; // set down on top of the stack
+      if (from.kind === 'empties') from.height = (from.stack.length - 1) * PALLET_H; // the top one of the stack
       travel(from.node, `Driving to ${from.label}`, false);
       actions.push(
         { type: 'turn', yaw: from.yaw, status: `Aligning with ${from.label}` },
@@ -130,6 +136,13 @@ export class Dispatcher {
   }
 
   _attach(slot) {
+    if (slot.kind === 'empties') {
+      const top = slot.stack.pop();
+      this.f.carriage.attach(top);
+      this.f.load = { pallet: top, sku: 'EMPTY' };
+      this.onLog(`Took an empty pallet from ${slot.label} (${slot.stack.length} left)`);
+      return;
+    }
     const p = slot.pallet;
     this.f.carriage.attach(p);
     this.f.load = { pallet: p, sku: slot.sku };
@@ -137,6 +150,7 @@ export class Dispatcher {
     slot.pallet = null;
     slot.sku = null;
     if (slot.kind === 'station') this.line?.palletRemoved(slot);
+    if (slot.kind === 'palletizer') this.line?.pal?.palletRemoved(slot);
   }
 
   _detach(slot) {
@@ -154,6 +168,7 @@ export class Dispatcher {
     this.f.load = null;
     this.onLog(`Stored ${sku} at ${slot.label}`);
     if (slot.kind === 'station') this.line?.palletArrived(slot);
+    if (slot.kind === 'palletizer') this.line?.pal?.palletArrived(slot);
   }
 
   _finish(task) {
@@ -202,7 +217,7 @@ export class Dispatcher {
 
   /** A rack pallet that still carries its carton. */
   stationSource() {
-    const full = this.freeSlots('rack', true).filter((s) => s.sku !== 'EMPTY');
+    const full = this.freeSlots('rack', true).filter((s) => s.sku !== 'EMPTY' && !s.sku?.startsWith('FG-'));
     return full[Math.floor(Math.random() * full.length)] || null;
   }
 
@@ -227,6 +242,17 @@ export class Dispatcher {
     for (const s of this.freeSlots('station', true)) {
       if (s.boxesLeft > 0 || !this.emptiesTarget()) continue;
       if (!this.add({ type: 'move', from: s, to: e })) this.tasks.unshift(this.tasks.pop()); // do it next
+    }
+    // palletizing: a full pallet goes into storage, and the next empty pallet comes from the stack
+    const P = this.L.pal2Slot;
+    const pal = this.line?.pal;
+    if (P && pal && !P.reserved) {
+      if (pal.full) {
+        const to = this.putawayTarget();
+        if (to && !this.add({ type: 'move', from: P, to })) this.tasks.unshift(this.tasks.pop());
+      } else if (!P.pallet && !e.reserved && e.stack.length) {
+        if (!this.add({ type: 'move', from: e, to: P })) this.tasks.unshift(this.tasks.pop());
+      }
     }
   }
 

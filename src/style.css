@@ -68,4 +68,15 @@ button:disabled { opacity: 0.4; cursor: default; }
   position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 5;
   background: #ff3d7f; color: #fff; padding: 8px 14px; border-radius: 8px; font-weight: 600;
 }
-#loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 18px; background: #0e1116; z-index: 10; text-align: center; }
+/* loading screen (CODEL Solutions) */
+#loading { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #ffffff, #eceef2 70%); z-index: 10; text-align: center; }
+#loading .ld-box { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#loading .ld-logo { width: 150px; height: auto; animation: ld-pulse 1.8s ease-in-out infinite; margin-bottom: 8px; }
+#loading .ld-name { font-size: 30px; font-weight: 800; letter-spacing: 0.12em; color: #3d3650; }
+#loading .ld-name span { color: #a7a9ab; font-weight: 600; }
+#loading .ld-title { font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; color: #6b6f78; }
+#loading .ld-bar { width: 280px; height: 6px; border-radius: 3px; background: #dcdfe5; overflow: hidden; margin-top: 18px; }
+#loading .ld-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3d3650, #6a6385); border-radius: 3px; transition: width 0.3s ease; }
+#loading .ld-msg { font-size: 13px; color: #6b6f78; min-height: 1.4em; }
+#loading .ld-msg code { background: #e3e5ea; padding: 1px 5px; border-radius: 3px; color: #3d3650; }
+@keyframes ld-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }

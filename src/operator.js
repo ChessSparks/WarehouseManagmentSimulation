@@ -221,9 +221,14 @@ export class Traffic {
  * taken on into production.
  */
 export class WallConveyor {
-  constructor(model, { start, yaw, length }, speed = 0.45) {
+  /**
+   * ship: cartons at the end leave after a moment (nobody takes them). With a taker (a CTU with
+   * ready / take(mesh, centre, onHooked)), the front carton waits at the end until it is taken.
+   * Otherwise they stay at the end for a robot to pick (front() / remove()).
+   */
+  constructor(model, { start, yaw, length }, speed = 0.45, { name = 'Production conveyor', ship = true } = {}) {
     this.root = new THREE.Group();
-    this.root.name = 'Production conveyor';
+    this.root.name = name;
     this.root.position.copy(start);
     this.root.rotation.y = yaw; // local +Z (the segments' direction) = flow direction
     for (let z = 0; z < length - 1e-6; z += 2) {
@@ -233,8 +238,11 @@ export class WallConveyor {
     }
     this.length = length;
     this.speed = speed;
+    this.ship = ship;
+    this.taker = null;
     this.items = []; // { mesh, s, t }, s along the flow
     this.shipped = 0;
+    this.end = length - 0.3;
   }
   /** Is there room to put a carton down at s? */
   free(s) {
@@ -246,19 +254,38 @@ export class WallConveyor {
     mesh.rotation.set(0, Math.PI / 2, 0);
     this.items.push({ mesh, s, t: 0 });
   }
+  /** The carton waiting at the end, if any. */
+  front() {
+    const it = this.items.reduce((a, b) => (!a || b.s > a.s ? b : a), null);
+    return it && it.s >= this.end - 1e-4 ? it : null;
+  }
+  remove(it) {
+    const i = this.items.indexOf(it);
+    if (i >= 0) this.items.splice(i, 1);
+  }
   update(dt) {
-    const end = this.length - 0.3;
-    let limit = end;
+    let limit = this.end;
     for (const it of this.items.sort((a, b) => b.s - a.s)) {
       it.s = Math.min(limit, it.s + this.speed * dt);
       it.mesh.position.z = it.s;
-      if (it.s >= end - 1e-6) it.t += dt;
+      if (it.s >= this.end - 1e-6) it.t += dt;
       limit = it.s - 0.45;
     }
-    for (const it of this.items.filter((i) => i.t > 1.5)) {
-      it.mesh.removeFromParent();
-      this.items.splice(this.items.indexOf(it), 1);
-      this.shipped++;
+    const f = this.front();
+    if (f && this.taker) {
+      if (!f.leaving && this.taker.ready) {
+        f.leaving = true;
+        this.taker.take(f.mesh, this.root.localToWorld(new THREE.Vector3(0, BELT_H, f.s)), () => {
+          this.remove(f);
+          this.shipped++;
+        });
+      }
+    } else if (this.ship) {
+      for (const it of this.items.filter((i) => i.t > 1.5)) {
+        it.mesh.removeFromParent();
+        this.remove(it);
+        this.shipped++;
+      }
     }
   }
 }

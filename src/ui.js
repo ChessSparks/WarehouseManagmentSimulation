@@ -117,6 +117,11 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     if (s.kind === 'empties') return `<span class="badge empty">${s.stack.length}/${s.capacity} empty pallets</span>`;
     if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
     if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · ${s.boxesLeft} cartons</span>`;
+    if (s.pallet && s.kind === 'palletizer') {
+      return s.sku?.startsWith('FG-')
+        ? `<span class="badge full">${esc(s.sku)} · FULL, to storage</span>`
+        : `<span class="badge res">STACKING · ${s.placed}/6 cartons</span>`;
+    }
     if (s.pallet) return `<span class="badge full">${esc(s.sku)}</span>`;
     return '<span class="badge empty">EMPTY</span>';
   }
@@ -137,6 +142,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
             ? `<span>Area</span><span>Production warehouse, incoming rack location (served by the AMR)</span>`
           : s.kind === 'station'
             ? `<span>Area</span><span>Robot pallet position (robot ${s.robot})</span>`
+          : s.kind === 'palletizer'
+            ? `<span>Area</span><span>Palletizing position (robot ${s.robot} stacks commissioned cartons)</span>`
             : `<span>Area</span><span>Empty pallet area (stack)</span>`;
       const busy = s.reserved;
       const btns = [];
@@ -145,7 +152,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           btns.push('<button class="primary" data-act="feed">→ Robot (PAL-01)</button>');
         }
         if (s.kind === 'station' && !s.boxesLeft) btns.push('<button class="primary" data-act="empties">Empty → EMPTY-PAL</button>');
-        if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft)) btns.push('<button data-act="moveto">Move to…</button>');
+        if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft) && (s.kind !== 'palletizer' || line?.pal?.full)) {
+          btns.push('<button data-act="moveto">Move to…</button>');
+        }
       }
       if (s.kind !== 'prod') btns.push('<button data-act="goto">Drive here</button>');
       btns.push('<button data-act="focus">Zoom</button>');
@@ -256,9 +265,10 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     toggle('btn-ctu-hold', line.ctu.hold);
     ui.log(`CTU ${line.ctu.hold ? 'on hold: cartons back up on the conveyor' : 'released'}`);
   };
-  let lineView = 0; // cycles: robot, conveyor end + CTU, CTU → AMR handover, production warehouse
+  let lineView = 0; // cycles: robot, conveyor end + CTU, CTU → AMR handover, production warehouse, palletizing
+  const nViews = line?.pal ? 5 : 4;
   ui.lineView = (i) => {
-    const v = i % 4;
+    const v = i % nViews;
     if (v === 0) {
       const c = line.cells[0].robot.root.position;
       const target = new THREE.Vector3(c.x - 0.8, 0.8, c.z + 2);
@@ -271,6 +281,11 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       const p = line.amr.spot;
       const target = new THREE.Vector3(p.x + 0.6, 1.3, p.z);
       flyTo(target.clone().add(new THREE.Vector3(7.5, 4.5, 4.5)), target);
+    } else if (v === 4) {
+      // palletizing: infeed conveyor, robot R2 and PAL-02
+      const c = line.pal.robot.root.position;
+      const target = new THREE.Vector3(c.x - 0.6, 0.8, c.z - 1.5);
+      flyTo(target.clone().add(new THREE.Vector3(8, 6, 6)), target);
     } else {
       // inside the production warehouse, looking over the rack locations
       const P = layout.production;
@@ -321,6 +336,16 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     return m.hidden;
   };
 
+  function palSummary() {
+    const P = line.pal;
+    const c2 = P.ctu;
+    const here = c2.atPark ? '<span class="badge full">AT PRODUCTION CONVEYOR</span>' : '<span class="badge res">AWAY</span>';
+    return `CTU-2 ${here} · places ${c2.stored}/${c2.shelves.length}<br>${esc(c2.state)}
+      <br>Infeed conveyor: ${P.infeed.items.length} cartons · Robot ${P.name}: ${esc(P.state)}
+      <br>${P.slot.label}: ${P.slot.pallet ? statusBadge(P.slot) : '—'}
+      <br>${P.stacked} cartons palletized · ${P.pallets} pallets finished`;
+  }
+
   function prodSummary() {
     const P = layout.production;
     const racks = P.slots.filter((s) => s.rack);
@@ -328,7 +353,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const used = line.operators.reduce((n, o) => n + o.used, 0);
     const shipped = line.prodBelt.shipped;
     const ops = line.operators.map((o) => `${o.name}: ${esc(o.state)}`).join('<br>');
-    return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons commissioned (bubble-wrapped) · ${shipped} sent on by conveyor`;
+    return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons commissioned · ${shipped} collected by CTU-2`;
   }
 
   ui.update = (dt) => {
@@ -396,13 +421,14 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           <span>${sl.label}</span><span>${pal}</span>
           <span>Conveyor</span><span>${line.boxes.length} cartons · ${line.running ? 'moving' : 'stopped'}
             <div class="bar"><i style="width:${Math.round(fill * 100)}%"></i></div></span>
-          <span>CTU</span><span>${ctuHere ? '<span class="badge full">AT CONVEYOR END</span>' : '<span class="badge res">AWAY</span>'}
+          <span>CTU-1</span><span>${ctuHere ? '<span class="badge full">AT CONVEYOR END</span>' : '<span class="badge res">AWAY</span>'}
             <br>${esc(ctu.state)}<br>places ${ctu.stored}/${ctu.shelves.length} filled</span>
           <span>AMR</span><span>${line.amr.present ? '<span class="badge full">AT HANDOVER</span>' : '<span class="badge res">IN PRODUCTION</span>'}
             <br>${esc(line.amr.state)}<br>${line.amr.delivered} cartons delivered · ${line.amr.trips} trips</span>
           <span>Production</span><span>${prodSummary()}</span>
           <span>Empties</span><span>${e ? statusBadge(e) : '—'}</span>
           <span>Total</span><span>${line.picked} cartons depalletized</span>
+          ${line.pal ? `<span>Palletizing</span><span>${palSummary()}</span>` : ''}
         </div>`;
     }
 
@@ -422,7 +448,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const q = new URLSearchParams(location.search);
     if (q.has('auto')) $('btn-auto').click();
     if (q.has('station') && line) setTimeout(() => $('btn-station-view').click());
-    const view = { ctu: 1, amr: 2, prod: 3 }[q.get('view')];
+    const view = { ctu: 1, amr: 2, prod: 3, pal: 4 }[q.get('view')];
     if (view && line) setTimeout(() => ((lineView = view + 1), ui.lineView(view)));
     const focus = layout.slotByLabel.get((q.get('focus') || '').toUpperCase());
     if (focus) setTimeout(() => (select(focus), focusSlot(focus, true)));

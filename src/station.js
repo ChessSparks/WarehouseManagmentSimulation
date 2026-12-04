@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CTURobot } from './ctu.js';
 import { AMRRobot } from './amr.js';
 import { Operator, WallConveyor, Traffic } from './operator.js';
+import { PalletizingLine } from './palletizer.js';
 
 /**
  * Robot arm geometry in the arm's local frame (Three.js axes, +Z = front).
@@ -281,8 +282,27 @@ export class DepalletizingLine {
       (place) => new Operator(place, prod.cfg, prod, this.amr, this.group, { trolley: models.trolley }, this.prodBelt, this.traffic),
     );
     this.amr.operators = this.operators;
-    this.ctu = new CTURobot(models.ctu, cfg.ctu, info.ctu, this.amr);
+    // CTU-1 and CTU-2 share a crossing behind the conveyor end: whoever holds the lock drives
+    this.crossLock = {
+      owner: null,
+      take(o) {
+        if (this.owner && this.owner !== o) return false;
+        this.owner = o;
+        return true;
+      },
+      free(o) {
+        if (this.owner === o) this.owner = null;
+      },
+    };
+    this.ctu = new CTURobot(models.ctu.clone(), cfg.ctu, info.ctu, this.amr, { name: 'CTU-1', lock: this.crossLock });
     this.group.add(this.ctu.root);
+    // return line: CTU-2 takes the commissioned cartons to the palletizing robot R2
+    this.pal = layout.palletizer
+      ? new PalletizingLine({
+          group: this.group, info: layout.palletizer, models, cfg, RobotArm, lock: this.crossLock,
+          source: this.prodBelt, log: (m) => this.log(m),
+        })
+      : null;
 
     this.slots = this.cells.flatMap((c) => c.slots);
     for (const sl of this.slots) if (sl.pallet) this.palletArrived(sl, true);
@@ -358,6 +378,7 @@ export class DepalletizingLine {
     this.amr.update(dt);
     for (const op of this.operators) op.update(dt);
     this.prodBelt.update(dt);
+    this.pal?.update(dt);
   }
 
   _idle(cell, reason) {
