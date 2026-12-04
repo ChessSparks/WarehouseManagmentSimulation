@@ -18,7 +18,14 @@
     "linearSpeed": 0.7,
     "gripTime": 0.35,
     "ctu": { "speed": 1.2, "turnSpeed": 1.6, "liftSpeed": 0.9, "forkSpeed": 0.9 },
-    "amr": { "speed": 1.0, "awayTime": 30, "doorTime": 2.5 }
+    "amr": { "speed": 1.0, "creep": 0.5, "turnSpeed": 1.4, "liftSpeed": 0.08, "spinSpeed": 1.2, "doorTime": 2.5 }
+  },
+  "production": {
+    "width": 16,
+    "depth": 16.25,
+    "racks": 4,
+    "workTime": 12,
+    "walkSpeed": 1.1
   },
   "forklift": {
     "speed": 3.0,

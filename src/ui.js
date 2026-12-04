@@ -108,6 +108,12 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   // ---------------------------------------------------------------- selection panel
   function statusBadge(s) {
     if (s.reserved) return '<span class="badge res">RESERVED</span>';
+    if (s.kind === 'prod') {
+      if (!s.rack) return '<span class="badge empty">FREE</span>';
+      return s.rack.load
+        ? `<span class="badge full">RACK ${s.rack.id} · ${s.rack.load}/6 cartons</span>`
+        : `<span class="badge empty">EMPTY RACK ${s.rack.id}</span>`;
+    }
     if (s.kind === 'empties') return `<span class="badge empty">${s.stack.length}/${s.capacity} empty pallets</span>`;
     if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
     if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · ${s.boxesLeft} cartons</span>`;
@@ -127,6 +133,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           ? `<span>Aisle</span><span>${s.aisle}</span>
              <span>Bay</span><span>${String(s.bay).padStart(2, '0')} (${s.side === 'L' ? 'left / odd' : 'right / even'} side)</span>
              <span>Level</span><span>${s.level} — ${s.height.toFixed(2)} m</span>`
+          : s.kind === 'prod'
+            ? `<span>Area</span><span>Production warehouse, incoming rack location (served by the AMR)</span>`
           : s.kind === 'station'
             ? `<span>Area</span><span>Robot pallet position (robot ${s.robot})</span>`
             : `<span>Area</span><span>Empty pallet area (stack)</span>`;
@@ -139,7 +147,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
         if (s.kind === 'station' && !s.boxesLeft) btns.push('<button class="primary" data-act="empties">Empty → EMPTY-PAL</button>');
         if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft)) btns.push('<button data-act="moveto">Move to…</button>');
       }
-      btns.push('<button data-act="goto">Drive here</button>', '<button data-act="focus">Zoom</button>');
+      if (s.kind !== 'prod') btns.push('<button data-act="goto">Drive here</button>');
+      btns.push('<button data-act="focus">Zoom</button>');
       html = `<h2>Location</h2>
         <div class="sel-label">${s.label}</div>
         <div class="kv">${desc}<span>Status</span><span>${statusBadge(s)}</span></div>
@@ -247,9 +256,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     toggle('btn-ctu-hold', line.ctu.hold);
     ui.log(`CTU ${line.ctu.hold ? 'on hold: cartons back up on the conveyor' : 'released'}`);
   };
-  let lineView = 0; // cycles: robot, conveyor end + CTU, CTU → AMR handover at the production door
+  let lineView = 0; // cycles: robot, conveyor end + CTU, CTU → AMR handover, production warehouse
   ui.lineView = (i) => {
-    const v = i % 3;
+    const v = i % 4;
     if (v === 0) {
       const c = line.cells[0].robot.root.position;
       const target = new THREE.Vector3(c.x - 0.8, 0.8, c.z + 2);
@@ -258,10 +267,16 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       const p = line.ctu.park;
       const target = new THREE.Vector3(p.x - 0.3, 1.2, p.z - 0.5);
       flyTo(target.clone().add(new THREE.Vector3(6.5, 4, -5.5)), target);
-    } else {
+    } else if (v === 2) {
       const p = line.amr.spot;
       const target = new THREE.Vector3(p.x + 0.6, 1.3, p.z);
       flyTo(target.clone().add(new THREE.Vector3(7.5, 4.5, 4.5)), target);
+    } else {
+      // inside the production warehouse, looking over the rack locations
+      const P = layout.production;
+      const b = P.bounds;
+      const target = new THREE.Vector3((b.x0 + b.x1) / 2, 0.6, (b.z0 + b.z1) / 2);
+      flyTo(new THREE.Vector3(b.x1 - 0.6, 8.2, b.z1 - 0.6), target);
     }
   };
   $('btn-station-view').onclick = () => ui.lineView(lineView++);
@@ -282,7 +297,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   }
   function focusSlot(s, instant = false) {
     const target = s.pos.clone().add(new THREE.Vector3(0, 0.7, 0));
-    const node = layout.graph.get(s.node).pos;
+    const node = (s.graph ?? layout.graph).get(s.node).pos;
     const away = node.clone().sub(s.pos).setY(0).normalize();
     const side = new THREE.Vector3(-away.z, 0, away.x);
     // racks: stay inside the aisle (don't end up in the opposite rack)
@@ -305,6 +320,15 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     if (s === hovered) return m.hover;
     return m.hidden;
   };
+
+  function prodSummary() {
+    const P = layout.production;
+    const racks = P.slots.filter((s) => s.rack);
+    const full = racks.filter((s) => s.rack.load).length;
+    const used = line.operators.reduce((n, o) => n + o.used, 0);
+    const ops = line.operators.map((o) => `${o.name}: ${esc(o.state)}`).join('<br>');
+    return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons used`;
+  }
 
   ui.update = (dt) => {
     simTime += dt * ui.simSpeed;
@@ -373,8 +397,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
             <div class="bar"><i style="width:${Math.round(fill * 100)}%"></i></div></span>
           <span>CTU</span><span>${ctuHere ? '<span class="badge full">AT CONVEYOR END</span>' : '<span class="badge res">AWAY</span>'}
             <br>${esc(ctu.state)}<br>places ${ctu.stored}/${ctu.shelves.length} filled</span>
-          <span>AMR</span><span>${line.amr.present ? '<span class="badge full">AT HANDOVER</span>' : '<span class="badge res">AWAY</span>'}
-            <br>${esc(line.amr.state)}<br>${line.amr.delivered} cartons to production · ${line.amr.trips} trips</span>
+          <span>AMR</span><span>${line.amr.present ? '<span class="badge full">AT HANDOVER</span>' : '<span class="badge res">IN PRODUCTION</span>'}
+            <br>${esc(line.amr.state)}<br>${line.amr.delivered} cartons delivered · ${line.amr.trips} trips</span>
+          <span>Production</span><span>${prodSummary()}</span>
           <span>Empties</span><span>${e ? statusBadge(e) : '—'}</span>
           <span>Total</span><span>${line.picked} cartons depalletized</span>
         </div>`;
@@ -396,7 +421,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const q = new URLSearchParams(location.search);
     if (q.has('auto')) $('btn-auto').click();
     if (q.has('station') && line) setTimeout(() => $('btn-station-view').click());
-    const view = { ctu: 1, amr: 2 }[q.get('view')];
+    const view = { ctu: 1, amr: 2, prod: 3 }[q.get('view')];
     if (view && line) setTimeout(() => ((lineView = view + 1), ui.lineView(view)));
     const focus = layout.slotByLabel.get((q.get('focus') || '').toUpperCase());
     if (focus) setTimeout(() => (select(focus), focusSlot(focus, true)));

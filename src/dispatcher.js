@@ -31,6 +31,7 @@ export class Dispatcher {
   /** @returns {string|null} error message, or null if accepted */
   add(task) {
     const { from, to } = task;
+    if (from?.kind === 'prod' || to?.kind === 'prod') return 'Production locations are served by the AMR, not the forklift';
     if (task.type === 'move') {
       if (!from?.pallet || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
       if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;

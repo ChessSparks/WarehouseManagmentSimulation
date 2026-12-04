@@ -51,7 +51,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const prodDoor = cfg.aisles.findIndex((_, k) => aisleZ(k) > ctuPark.z + 2.5);
   const handZ = prodDoor >= 0 ? aisleZ(prodDoor) : ctuPark.z + 4;
   const ctuHand = new THREE.Vector3(convX, 0, handZ);
-  const amrSpot = new THREE.Vector3(convX - 1.475, 0, handZ);
+  const amrSpot = new THREE.Vector3(convX - 1.575, 0, handZ);
   if (st) zMax = Math.max(zMax, handZ + 3, emptyZ + 3);
 
   const root = new THREE.Group();
@@ -224,8 +224,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   for (let i = 1; i < lane.length; i++) graph.addEdge(lane[i - 1][1], lane[i][1]);
 
   /** Painted pallet-spot outline plus a floor label at textPos. */
-  function paintSpot(pos, label, textPos, textRot, color = 0xffffff, textColor = '#2a2f38') {
-    const hw = 0.75, hd = 0.7;
+  function paintSpot(pos, label, textPos, textRot, color = 0xffffff, textColor = '#2a2f38', hw = 0.75, hd = 0.7) {
     const c = [
       new THREE.Vector3(pos.x - hw, 0, pos.z - hd), new THREE.Vector3(pos.x + hw, 0, pos.z - hd),
       new THREE.Vector3(pos.x + hw, 0, pos.z + hd), new THREE.Vector3(pos.x - hw, 0, pos.z + hd),
@@ -258,8 +257,6 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     // CTU route paint + floor text
     const ctuMat = new THREE.MeshBasicMaterial({ color: 0x3ad7ff, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
     root.add(new THREE.Mesh(ribbonGeometry([[ctuPark, ctuHand]], 0.1, 0.005), ctuMat));
-    const amrMat = new THREE.MeshBasicMaterial({ color: 0x5cff8d, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
-    root.add(new THREE.Mesh(ribbonGeometry([[amrSpot, new THREE.Vector3(wallX, 0, handZ)]], 0.1, 0.005), amrMat));
     paintSpot(amrSpot, 'AMR', new THREE.Vector3(amrSpot.x, 0, handZ - 1.05), 0, 0x5cff8d, '#5cff8d');
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(3.2, 1.6),
@@ -270,36 +267,222 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     root.add(sign);
   }
 
-  // ------------------------------------------------------------------ building shell
-  const floorTex = concreteTexture(renderer);
-  floorTex.repeat.set((xMax - wallX) / 6, (zMax - zMin) / 6);
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(xMax - wallX, zMax - zMin),
-    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.75, metalness: 0.05 }),
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.set((xMax + wallX) / 2, 0, (zMax + zMin) / 2);
-  floor.receiveShadow = true;
-  root.add(floor);
-
-  // walls are rendered from the inside only, so the camera can look in from outside
+  // ------------------------------------------------------------------ production warehouse (next to the front wall)
+  // Built from the floor plan proizvodnaHala.jpeg (top view, 640 x 650 px; right = the wall shared
+  // with the rack warehouse, door near its bottom end at the CTU handover):
+  //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location
+  //   right column: 4 incoming rack locations
+  //   middle:       operators OP1 and OP2, each with a chair and a table
+  // The AMR drops full carton racks on the incoming locations and takes empty ones back.
+  const pc = st && cfg.production;
   const roomH = 9;
-  const room = new THREE.Mesh(
-    new THREE.BoxGeometry(xMax - wallX, roomH, zMax - zMin),
-    new THREE.MeshStandardMaterial({ color: 0xd9dde2, side: THREE.BackSide, roughness: 0.9 }),
-  );
-  room.position.set((xMax + wallX) / 2, roomH / 2 - 0.02, (zMax + zMin) / 2);
-  room.receiveShadow = true;
-  root.add(room);
+  const amrGraph = new Graph();
+  const prodSlots = [];
+  const operators = [];
+  let pX0 = wallX, zTop = zMin, zBot = zMax;
+  let inCorridor = () => false;
+  if (pc) {
+    const sx = pc.width / 640, sz = pc.depth / 650;
+    pX0 = wallX - pc.width;
+    zTop = handZ - (588 - 30) * sz; // the plan's door centre (y = 588 px) is at the production door
+    zBot = zTop + pc.depth;
+    const P = (px, py) => new THREE.Vector3(pX0 + px * sx, 0, zTop + (py - 30) * sz);
+    const spotW = 82 * sx, spotD = 126 * sz;
+
+    // AMR lanes: door → main lane (between the operators and the right column) → locations
+    const laneX = 355;
+    const H = amrGraph.addNode('AMR-H', amrSpot.x, handZ, { name: 'CTU handover' });
+    const dp = P(540, 0);
+    const door = amrGraph.addNode('P-DOOR', dp.x, handZ, { name: 'Production door' });
+    amrGraph.addEdge(H, door);
+    const incoming = [
+      // [plan x, plan y, lane node x] of each incoming rack (Dolazni rack)
+      [461, 166, laneX], [461, 305, laneX], [461, 443, laneX], [461, 581, laneX], [126, 577, 250],
+    ];
+    const laneNodes = [];
+    incoming.forEach(([px, py, nx], i) => {
+      const label = `IN-${pad(i + 1)}`;
+      const pos = P(px, py);
+      const np = P(nx, py);
+      const id = amrGraph.addNode(`P-${label}`, np.x, np.z, { name: `Lane at ${label}` });
+      if (nx === laneX) laneNodes.push([np.z, id]);
+      prodSlots.push(addSlot(
+        {
+          kind: 'prod', label, node: id, graph: amrGraph, pos,
+          yaw: pos.x > np.x ? Math.PI / 2 : -Math.PI / 2, // AMR heading when driving in
+          approach: Math.abs(pos.x - np.x),
+          face: P(px > 300 ? 395 : 190, py), // where an operator stands to take cartons
+          walkway: px > 300 ? 310 : 190,
+        },
+        [0.95, 2.1, 1.4],
+        pos.clone().setY(1.05),
+        root,
+      ));
+      prodSlots[i].rack = null;
+      paintSpot(pos, label, pos, Math.PI / 2, 0x5cff8d, '#5cff8d', spotW / 2, spotD / 2);
+    });
+    laneNodes.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < laneNodes.length; i++) amrGraph.addEdge(laneNodes[i - 1][1], laneNodes[i][1]);
+    const bottom = laneNodes[laneNodes.length - 1][1];
+    amrGraph.addEdge(door, bottom);
+    amrGraph.addEdge(bottom, 'P-IN-05');
+    // the AMR's corridor: operators only step into it when the AMR is not working close by
+    const lx = P(laneX, 0).x, z0 = laneNodes[0][0] - 1, bz = amrGraph.get(bottom).pos.z, x5 = amrGraph.get('P-IN-05').pos.x;
+    inCorridor = (p) =>
+      (Math.abs(p.x - lx) < 0.9 && p.z > z0 && p.z < bz + 1) || (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < wallX);
+
+    // desk racks (DeskRack device carts), facing the aisle
+    [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
+      const pos = P(px, py);
+      paintSpot(pos, `DESK-${i + 1}`, pos.clone().setX(pos.x + spotW / 2 + 0.25), Math.PI / 2, 0x8fb7ff, '#8fb7ff', spotW / 2, spotD / 2);
+      if (!models.deskRack) return;
+      const d = models.deskRack.clone();
+      d.position.copy(pos);
+      d.rotation.y = Math.PI / 2;
+      root.add(d);
+    });
+
+    // operator places: chair (operator faces +Z, toward the table) and table
+    const wood = new THREE.MeshStandardMaterial({ color: 0xc9a77c, roughness: 0.6 });
+    const metal = new THREE.MeshStandardMaterial({ color: 0x5b6270, metalness: 0.6, roughness: 0.4 });
+    const black = new THREE.MeshStandardMaterial({ color: 0x1c1f24, roughness: 0.6 });
+    const screen = new THREE.MeshBasicMaterial({ color: 0x3aa0ff });
+    const add = (geo, mat, x, y, z, parent) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    };
+    [['OP1', [238, 172], [239, 231, 52, 62]], ['OP2', [263, 408], [263, 463, 52, 62]]].forEach(([name, [cx, cy], [tx, ty, tw, td]]) => {
+      const seat = P(cx, cy);
+      const tc = P(tx, ty);
+      const w = tw * sx, d = td * sz;
+      const table = new THREE.Group();
+      table.position.copy(tc);
+      add(new THREE.BoxGeometry(w, 0.04, d), wood, 0, 0.73, 0, table);
+      for (const ex of [-1, 1]) for (const ez of [-1, 1]) add(new THREE.BoxGeometry(0.05, 0.71, 0.05), metal, ex * (w / 2 - 0.06), 0.355, ez * (d / 2 - 0.06), table);
+      add(new THREE.BoxGeometry(0.5, 0.3, 0.03), black, 0, 1.0, d / 2 - 0.15, table).rotation.y = Math.PI;
+      add(new THREE.PlaneGeometry(0.46, 0.26), screen, 0, 1.0, d / 2 - 0.167, table).rotation.y = Math.PI;
+      add(new THREE.BoxGeometry(0.06, 0.12, 0.06), black, 0, 0.81, d / 2 - 0.15, table);
+      root.add(table);
+      const chair = new THREE.Group();
+      chair.position.copy(seat);
+      add(new THREE.BoxGeometry(0.48, 0.07, 0.46), black, 0, 0.46, 0, chair);
+      add(new THREE.BoxGeometry(0.46, 0.5, 0.05), black, 0, 0.78, -0.24, chair);
+      add(new THREE.CylinderGeometry(0.03, 0.03, 0.4), metal, 0, 0.22, 0, chair);
+      for (let k = 0; k < 5; k++) {
+        const leg = add(new THREE.BoxGeometry(0.04, 0.03, 0.3), metal, Math.sin((k * 2 * Math.PI) / 5) * 0.15, 0.04, Math.cos((k * 2 * Math.PI) / 5) * 0.15, chair);
+        leg.rotation.y = (k * 2 * Math.PI) / 5;
+      }
+      root.add(chair);
+      const tag = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.6, 0.4),
+        new THREE.MeshBasicMaterial({ map: floorTextTexture(name, renderer, '#ffd21f'), transparent: true, depthWrite: false }),
+      );
+      tag.rotation.x = -Math.PI / 2;
+      tag.position.set(seat.x, 0.01, seat.z - 0.75);
+      labelGroup.add(tag);
+      operators.push({
+        name, seat, yaw: 0,
+        desk: new THREE.Vector3(tc.x, 0.75, tc.z - d / 2 + 0.3), // where the carton goes
+        walkways: { 190: P(190, 0).x, 310: P(310, 0).x },
+      });
+    });
+
+    const ps = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 1.8),
+      new THREE.MeshBasicMaterial({ map: signTexture('PRODUCTION', 'WAREHOUSE', renderer, { bg: '#0f5132', accent: '#5cff8d' }) }),
+    );
+    ps.position.set(pX0 + 0.08, 5.2, (zTop + zBot) / 2);
+    ps.rotation.y = Math.PI / 2;
+    root.add(ps);
+  }
+  const xMin = pc ? pX0 : wallX;
+
+  // ------------------------------------------------------------------ building shell
+  function addFloor(x0, x1, z0, z1) {
+    const tex = concreteTexture(renderer);
+    tex.repeat.set((x1 - x0) / 6, (z1 - z0) / 6);
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(x1 - x0, z1 - z0),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.75, metalness: 0.05 }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
+    floor.receiveShadow = true;
+    root.add(floor);
+  }
+  addFloor(wallX, xMax, zMin, zMax);
+  if (pc) addFloor(pX0, wallX, zTop, zBot);
+
+  // Walls face inward only, so the camera can look in from outside. The wall shared by the two
+  // halls has a real opening at the production door and is only drawn from inside a hall.
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.9 });
+  const sharedWalls = [];
+  const doorHole = { z: handZ, w: 3.4, h: 3.8 };
+  function wallMesh(w, holes) {
+    const shape = new THREE.Shape();
+    shape.moveTo(-w / 2, 0);
+    shape.lineTo(w / 2, 0);
+    shape.lineTo(w / 2, roomH);
+    shape.lineTo(-w / 2, roomH);
+    shape.closePath();
+    for (const hl of holes) {
+      const p = new THREE.Path();
+      p.moveTo(hl.c - hl.w / 2, 0.001);
+      p.lineTo(hl.c - hl.w / 2, hl.h);
+      p.lineTo(hl.c + hl.w / 2, hl.h);
+      p.lineTo(hl.c + hl.w / 2, 0.001);
+      p.closePath();
+      shape.holes.push(p);
+    }
+    const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), wallMat);
+    m.receiveShadow = true;
+    return m;
+  }
+  function room(x0, x1, z0, z1, shared) {
+    const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
+    const box = { x0, x1, z0, z1 };
+    // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
+    const hole = (side) => (shared === side && pc ? [{ c: side === 'minX' ? zc - doorHole.z : doorHole.z - zc, w: doorHole.w, h: doorHole.h }] : []);
+    const walls = [
+      [wallMesh(z1 - z0, hole('minX')), [x0, zc], Math.PI / 2, 'minX'],
+      [wallMesh(z1 - z0, hole('maxX')), [x1, zc], -Math.PI / 2, 'maxX'],
+      [wallMesh(x1 - x0, []), [xc, z0], 0, 'minZ'],
+      [wallMesh(x1 - x0, []), [xc, z1], Math.PI, 'maxZ'],
+    ];
+    for (const [m, [x, z], ry, side] of walls) {
+      m.position.set(x, 0, z);
+      m.rotation.y = ry;
+      root.add(m);
+      if (side === shared) sharedWalls.push({ mesh: m, box });
+    }
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), wallMat);
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.set(xc, roomH, zc);
+    root.add(ceil);
+  }
+  room(wallX, xMax, zMin, zMax, pc ? 'minX' : null);
+  if (pc) room(pX0, wallX, zTop, zBot, 'maxX');
+  /** Call every frame: the shared wall is only drawn when the camera is inside its hall. */
+  function updateWalls(camera) {
+    const c = camera.position;
+    for (const w of sharedWalls) {
+      w.mesh.visible = c.y < roomH && c.x > w.box.x0 && c.x < w.box.x1 && c.z > w.box.z0 && c.z < w.box.z1;
+    }
+  }
 
   // roller doors in the front wall; the production-hall door opens for the AMR (door.open = 0..1)
   const doors = [];
   cfg.aisles.forEach((A, k) => {
     const isProd = st && k === prodDoor;
-    const doorway = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.MeshBasicMaterial({ color: 0x0b0d11 }));
-    doorway.position.set(wallX + 0.012, 1.9, aisleZ(k));
-    doorway.rotation.y = Math.PI / 2;
-    root.add(doorway);
+    if (!isProd) {
+      const doorway = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.MeshBasicMaterial({ color: 0x0b0d11 }));
+      doorway.position.set(wallX + 0.012, 1.9, aisleZ(k));
+      doorway.rotation.y = Math.PI / 2;
+      root.add(doorway);
+    }
     const shutter = new THREE.Group();
     const door = new THREE.Mesh(
       new THREE.BoxGeometry(0.1, 3.8, 3.4),
@@ -352,12 +535,14 @@ export function buildWarehouse(scene, cfg, models, renderer) {
 
   // ceiling lamps (visual only)
   const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbe8 });
-  for (let x = wallX + 4; x < xMax - 2; x += 6) {
-    cfg.aisles.forEach((_, k) => {
+  for (let x = xMin + 4; x < xMax - 2; x += 6) {
+    if (Math.abs(x - wallX) < 1) continue;
+    const zs = x < wallX ? [zTop + 3, (zTop + zBot) / 2, zBot - 3] : cfg.aisles.map((_, k) => aisleZ(k));
+    for (const z of zs) {
       const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.06, 0.25), lampMat);
-      lamp.position.set(x, roomH - 0.4, aisleZ(k));
+      lamp.position.set(x, roomH - 0.4, z);
       root.add(lamp);
-    });
+    }
   }
 
   // ------------------------------------------------------------------ painted lanes (the predetermined paths)
@@ -372,6 +557,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     dot.rotation.x = -Math.PI / 2;
     dot.position.set(nd.pos.x, 0.005, nd.pos.z);
     lanes.add(dot);
+  }
+  if (pc) {
+    const amrLaneMat = new THREE.MeshBasicMaterial({ color: 0x5cff8d, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+    lanes.add(new THREE.Mesh(ribbonGeometry(amrGraph.segments(), 0.1, 0.005), amrLaneMat));
+    for (const nd of amrGraph.nodes.values()) {
+      const dot = new THREE.Mesh(nodeGeo, amrLaneMat);
+      dot.rotation.x = -Math.PI / 2;
+      dot.position.set(nd.pos.x, 0.006, nd.pos.z);
+      lanes.add(dot);
+    }
   }
   root.add(lanes);
   root.add(labelGroup);
@@ -392,6 +587,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     slot.sku = sku;
   }
   for (const s of slots) {
+    if (s.kind === 'prod') continue; // racks are placed by the AMR system
     const chance = s.kind === 'station' ? 1 : s.kind === 'empties' ? 0 : cfg.occupancy;
     if (Math.random() < chance) putPallet(s, makePallet(), randomSku());
   }
@@ -404,9 +600,15 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     doors,
     productionDoor: st && prodDoor >= 0 ? doors[prodDoor] : null,
     station,
+    production: pc && {
+      graph: amrGraph, slots: prodSlots, operators, inCorridor, home: 'AMR-H', door: 'P-DOOR', homeYaw: -Math.PI / 2,
+      bounds: { x0: pX0, x1: wallX, z0: zTop, z1: zBot },
+      wallX, shutter: st && prodDoor >= 0 ? doors[prodDoor] : null, doorZ: handZ, cfg: pc,
+    },
+    updateWalls,
     home: { node: home, yaw: Math.PI },
     putPallet,
-    bounds: { xMin: wallX, xMax, zMin, zMax },
-    center: new THREE.Vector3((xMax + wallX) / 2, 0, (zMax + zMin) / 2),
+    bounds: { xMin, xMax, zMin, zMax },
+    center: new THREE.Vector3((xMax + xMin) / 2, 0, (zMax + zMin) / 2),
   };
 }

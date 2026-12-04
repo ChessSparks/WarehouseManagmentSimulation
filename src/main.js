@@ -45,10 +45,10 @@ async function main() {
       });
       return g.scene;
     });
-  let rack, pallet, forkliftModel, robot, conveyor, ctu, amr;
+  let rack, pallet, forkliftModel, robot, conveyor, ctu, amr, cartRack, deskRack;
   try {
-    [rack, pallet, forkliftModel, robot, conveyor, ctu, amr] = await Promise.all(
-      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu', 'amr'].map(load),
+    [rack, pallet, forkliftModel, robot, conveyor, ctu, amr, cartRack, deskRack] = await Promise.all(
+      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu', 'amr', 'cart_rack', 'DeskRack'].map(load),
     );
   } catch (e) {
     document.getElementById('loading').innerHTML =
@@ -57,7 +57,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- world
-  const layout = buildWarehouse(scene, cfg, { rack, pallet }, renderer);
+  const layout = buildWarehouse(scene, cfg, { rack, pallet, deskRack }, renderer);
   const { bounds, center } = layout;
 
   scene.add(new THREE.HemisphereLight(0xf2f5ff, 0x55504a, 1.1));
@@ -81,7 +81,7 @@ async function main() {
   let ui = null;
   const log = (msg) => ui?.log(msg);
   const line = layout.station
-    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu, amr }, cfg: cfg.station, onLog: log })
+    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu, amr, cartRack }, cfg: cfg.station, onLog: log })
     : null;
 
   ui = setupUI({ scene, camera, renderer, controls, layout, forklift, line, cfg });
@@ -114,6 +114,7 @@ async function main() {
     }
     ui.update(real);
     controls.update();
+    layout.updateWalls(camera);
     renderer.render(scene, camera);
   });
 }

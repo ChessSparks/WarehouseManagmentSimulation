@@ -11,7 +11,8 @@ Outputs:
     public/models/robot_arm.glb  6-axis robot arm with vacuum gripper (joint nodes A1..A6)
     public/models/conveyor.glb   2 m belt-conveyor segment (tiled along the line in Three.js)
     public/models/ctu.glb        CTU robot: chassis + 6 shelves ("CTU") > handler ("Lift") > telescopic fork ("Fork")
-    public/models/amr.glb        AMR with a 3-level rack, 6 carton places
+    public/models/amr.glb        AMR that lifts carton racks ("AMR" > "LiftTop")
+    public/models/cart_rack.glb  mobile carton rack, 3 levels x 2 cartons (6 places)
     blender/source/*.blend       editable Blender files
 
 Conventions (the Three.js code relies on these):
@@ -97,6 +98,45 @@ def smooth(o):
         bpy.ops.object.shade_smooth_by_angle(angle=math.radians(40))
     except Exception:
         pass
+
+
+def rbox(size, loc, material, bevel=0.03, segs=3, rot=(0, 0, 0)):
+    """Box with rounded (bevelled) edges; the bevel is applied so it survives join()."""
+    o = box(size, loc, material, rot)
+    m = o.modifiers.new("Bevel", "BEVEL")
+    m.width = min(bevel, min(size) * 0.49)
+    m.segments = segs
+    m.limit_method = "ANGLE"
+    bpy.ops.object.select_all(action="DESELECT")
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    smooth(o)
+    return o
+
+
+def rcyl(radius, depth, loc, material, axis="Z", verts=32, bevel=0.02):
+    """Cylinder with rounded rims."""
+    o = cyl(radius, depth, loc, material, axis, verts)
+    m = o.modifiers.new("Bevel", "BEVEL")
+    m.width = min(bevel, radius * 0.4, depth * 0.45)
+    m.segments = 3
+    m.limit_method = "ANGLE"
+    bpy.context.view_layer.objects.active = o
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    smooth(o)
+    return o
+
+
+def cone(r1, r2, depth, loc, material, axis="Z", verts=32):
+    """Tapered cylinder (r1 at the -axis end, r2 at the +axis end)."""
+    rot = {"X": (0, math.pi / 2, 0), "Y": (-math.pi / 2, 0, 0), "Z": (0, 0, 0)}[axis]
+    bpy.ops.mesh.primitive_cone_add(vertices=verts, radius1=r1, radius2=r2, depth=depth, location=loc, rotation=rot)
+    o = bpy.context.active_object
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    o.data.materials.append(material)
+    smooth(o)
+    return o
 
 
 def join(objs, name, origin=(0, 0, 0)):
@@ -214,61 +254,101 @@ def build_pallet():
 
 # --------------------------------------------------------------------------- forklift
 def build_forklift():
+    """Counterbalance forklift. Keeps the node names, wheel hubs and fork geometry that
+    src/forklift.js and FORK_CENTER rely on (see the module docstring)."""
     reset()
-    yellow = mat("ForkliftYellow", (1.0, 0.55, 0.0), 0.1, 0.45)
-    dark = mat("DarkMetal", (0.03, 0.03, 0.035), 0.7, 0.5)
-    grey = mat("Counterweight", (0.08, 0.08, 0.09), 0.4, 0.6)
-    steel = mat("Steel", (0.55, 0.56, 0.58), 0.9, 0.3)
-    rubber = mat("Tyre", (0.015, 0.015, 0.015), 0.0, 0.9)
-    seat_m = mat("Seat", (0.02, 0.02, 0.02), 0.0, 0.8)
+    yellow = mat("ForkliftYellow", (1.0, 0.55, 0.0), 0.15, 0.35)
+    dark = mat("DarkMetal", (0.03, 0.03, 0.035), 0.6, 0.45)
+    grey = mat("Counterweight", (0.09, 0.09, 0.1), 0.5, 0.5)
+    steel = mat("Steel", (0.6, 0.61, 0.63), 0.95, 0.2)
+    chrome = mat("Chrome", (0.85, 0.86, 0.88), 1.0, 0.08)
+    rubber = mat("Tyre", (0.015, 0.015, 0.015), 0.0, 0.85)
+    seat_m = mat("Seat", (0.025, 0.025, 0.03), 0.0, 0.7)
+    tank = mat("GasTank", (0.55, 0.57, 0.6), 0.7, 0.3)
     beacon_m = mat("Beacon", (1.0, 0.25, 0.0), 0.0, 0.3, emit=4.0)
+    head = mat("Headlight", (1.0, 0.97, 0.85), 0.0, 0.1, emit=6.0)
+    tail = mat("TailLight", (1.0, 0.02, 0.0), 0.0, 0.2, emit=3.0)
+    screen = mat("Display", (0.1, 0.6, 1.0), 0.0, 0.2, emit=1.5)
 
     # body ------------------------------------------------------------
     body = [
-        box((0.8, 1.85, 0.5), (0, 0.45, 0.6), yellow),  # chassis
-        box((1.16, 1.85, 0.08), (0, 0.45, 0.89), yellow),  # deck / fenders
-        box((1.16, 0.5, 0.85), (0, 1.55, 0.72), grey),  # counterweight
-        box((0.9, 0.35, 0.3), (0, -0.25, 1.08), yellow),  # dashboard
-        box((0.5, 0.45, 0.1), (0, 0.75, 1.0), seat_m),  # seat
-        box((0.5, 0.1, 0.5), (0, 1.0, 1.25), seat_m),  # backrest
-        cyl(0.03, 0.45, (0, -0.05, 1.4), dark),  # steering column
+        rbox((0.84, 1.8, 0.46), (0, 0.45, 0.6), yellow, 0.06),  # chassis
+        rbox((0.8, 1.7, 0.14), (0, 0.45, 0.3), dark, 0.03),  # lower frame
+        rbox((0.78, 0.85, 0.2), (0, 0.82, 0.93), yellow, 0.08),  # engine hood
+        rbox((1.12, 0.52, 0.82), (0, 1.55, 0.72), grey, 0.14),  # counterweight
+        rbox((1.1, 0.5, 0.06), (0, 1.53, 1.14), yellow, 0.03),  # counterweight cap
+        rbox((0.84, 0.32, 0.3), (0, -0.2, 1.05), yellow, 0.07),  # dashboard
+        box((0.18, 0.01, 0.1), (0, -0.365, 1.12), screen),  # display
     ]
-    bpy.ops.mesh.primitive_torus_add(major_radius=0.17, minor_radius=0.022, location=(0, 0.02, 1.62), rotation=(0.55, 0, 0))
+    for sx in (-1, 1):
+        body.append(rbox((0.3, 0.86, 0.07), (sx * 0.52, -0.35, 0.73), yellow, 0.03))  # front fender
+        body.append(rbox((0.3, 0.2, 0.3), (sx * 0.52, 0.0, 0.6), yellow, 0.04))
+        body.append(rbox((0.24, 0.55, 0.06), (sx * 0.5, 1.25, 0.58), yellow, 0.025))  # rear fender
+        body.append(rbox((0.16, 0.3, 0.03), (sx * 0.47, 0.25, 0.36), dark, 0.01))  # step
+        body.append(rcyl(0.055, 0.03, (sx * 0.4, 1.81, 0.95), tail, axis="Y"))  # tail lights
+    for i in range(7):  # hazard stripes on the counterweight
+        body.append(box((0.07, 0.012, 0.12), (-0.42 + i * 0.14, 1.815, 0.5), yellow if i % 2 == 0 else dark, rot=(0, 0.6, 0)))
+    # seat, steering, levers
+    body += [
+        rbox((0.5, 0.46, 0.12), (0, 0.72, 1.1), seat_m, 0.05),
+        rbox((0.5, 0.12, 0.5), (0, 0.98, 1.38), seat_m, 0.05, rot=(-0.15, 0, 0)),
+        rbox((0.06, 0.32, 0.05), (0.28, 0.75, 1.22), seat_m, 0.02),  # armrest
+        cyl(0.035, 0.48, (0, -0.06, 1.36), dark),  # steering column
+    ]
+    bpy.ops.mesh.primitive_torus_add(major_radius=0.17, minor_radius=0.022, location=(0, 0.04, 1.62), rotation=(0.55, 0, 0))
     wheel = bpy.context.active_object
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
     wheel.data.materials.append(dark)
+    smooth(wheel)
     body.append(wheel)
+    for x in (0.2, 0.26, 0.32):
+        body.append(cyl(0.01, 0.22, (x, -0.24, 1.3), dark))
+        body.append(sphere(0.022, (x, -0.24, 1.41), dark))
+    # LPG tank behind the seat
+    body.append(rcyl(0.16, 0.72, (0, 1.36, 1.42), tank, axis="X", bevel=0.06))
+    for sx in (-1, 1):
+        body.append(box((0.04, 0.2, 0.2), (sx * 0.3, 1.36, 1.3), dark))
     # overhead guard
     for sx in (-1, 1):
-        for y in (-0.2, 1.25):
-            body.append(box((0.07, 0.07, 1.3), (sx * 0.5, y, 1.58), dark))
-        body.append(box((0.07, 1.55, 0.07), (sx * 0.5, 0.525, 2.22), dark))
-    for i in range(6):
-        body.append(box((1.07, 0.05, 0.04), (0, -0.2 + i * 0.29, 2.22), dark))
-    # outer mast (fixed) + lift cylinder
+        body.append(rbox((0.08, 0.08, 1.34), (sx * 0.5, -0.22, 1.58), dark, 0.025, rot=(0.06, 0, 0)))
+        body.append(rbox((0.08, 0.08, 1.15), (sx * 0.5, 1.24, 1.7), dark, 0.025))
+        body.append(rbox((0.08, 1.62, 0.08), (sx * 0.5, 0.52, 2.26), dark, 0.025))
+        body.append(rcyl(0.06, 0.08, (sx * 0.46, -0.32, 2.18), dark, axis="Y"))  # headlights
+        body.append(cyl(0.045, 0.01, (sx * 0.46, -0.365, 2.18), head, axis="Y"))
+    for i in range(7):
+        body.append(box((1.06, 0.04, 0.035), (0, -0.22 + i * 0.245, 2.27), dark))
+    # outer mast, tilt cylinders, lift cylinder
     for sx in (-1, 1):
-        body.append(box((0.1, 0.14, 2.5), (sx * 0.38, -0.62, 1.4), dark))
-    body.append(box((0.86, 0.1, 0.1), (0, -0.62, 0.25), dark))
-    body.append(box((0.86, 0.1, 0.1), (0, -0.62, 2.6), dark))
-    body.append(cyl(0.05, 2.3, (0, -0.56, 1.3), steel))
+        body.append(rbox((0.1, 0.15, 2.5), (sx * 0.38, -0.62, 1.4), dark, 0.02))
+        body.append(cyl(0.04, 0.45, (sx * 0.3, -0.46, 0.78), chrome, axis="Y"))
+        body.append(cyl(0.055, 0.2, (sx * 0.3, -0.3, 0.78), dark, axis="Y"))
+    body.append(rbox((0.86, 0.1, 0.1), (0, -0.62, 0.25), dark, 0.02))
+    body.append(rbox((0.86, 0.1, 0.1), (0, -0.62, 2.6), dark, 0.02))
+    body.append(cyl(0.05, 2.3, (0, -0.56, 1.3), chrome))
     join(body, "Body")
 
     # inner mast (rises at ~55% of fork lift) -------------------------
-    inner = [box((0.07, 0.08, 2.5), (sx * 0.28, -0.72, 1.45), steel) for sx in (-1, 1)]
-    inner.append(box((0.63, 0.08, 0.1), (0, -0.72, 2.65), steel))
+    inner = [rbox((0.07, 0.09, 2.5), (sx * 0.28, -0.72, 1.45), steel, 0.015) for sx in (-1, 1)]
+    inner.append(rbox((0.63, 0.08, 0.1), (0, -0.72, 2.65), steel, 0.02))
+    for sx in (-1, 1):
+        inner.append(rcyl(0.06, 0.05, (sx * 0.17, -0.72, 2.72), dark, axis="X"))  # chain sheaves
+        inner.append(box((0.03, 0.02, 2.2), (sx * 0.17, -0.765, 1.6), dark))  # lift chains
     join(inner, "MastInner")
 
     # fork carriage ----------------------------------------------------
     car = [
-        box((1.0, 0.06, 0.1), (0, -0.8, 0.2), dark),
-        box((1.0, 0.06, 0.1), (0, -0.8, 0.6), dark),
-        box((1.0, 0.04, 0.05), (0, -0.8, 1.3), dark),
+        rbox((1.0, 0.07, 0.12), (0, -0.8, 0.2), dark, 0.02),
+        rbox((1.0, 0.07, 0.12), (0, -0.8, 0.6), dark, 0.02),
+        rbox((1.0, 0.05, 0.05), (0, -0.8, 1.3), dark, 0.015),
     ]
-    for x in (-0.45, -0.15, 0.15, 0.45):
-        car.append(box((0.05, 0.04, 1.1), (x, -0.8, 0.75), dark))
+    for x in (-0.45, -0.15, 0.15, 0.45):  # load backrest
+        car.append(box((0.04, 0.04, 1.1), (x, -0.8, 0.75), dark))
+    car.append(box((1.0, 0.04, 0.04), (0, -0.8, 0.98), dark))
     for sx in (-1, 1):
-        car.append(box((0.12, 0.05, 0.65), (sx * 0.3, -0.84, 0.35), steel))  # shank
-        car.append(box((0.12, 1.1, 0.05), (sx * 0.3, -1.385, 0.05), steel))  # tine
+        car.append(rbox((0.12, 0.05, 0.65), (sx * 0.3, -0.84, 0.35), steel, 0.015))  # shank
+        car.append(rbox((0.12, 0.08, 0.08), (sx * 0.3, -0.86, 0.06), steel, 0.03))  # heel
+        car.append(rbox((0.12, 1.0, 0.05), (sx * 0.3, -1.335, 0.05), steel, 0.01))  # tine
+        car.append(box((0.12, 0.12, 0.05), (sx * 0.3, -1.88, 0.045), steel, rot=(0.15, 0, 0)))  # tapered tip
     join(car, "Carriage")
 
     # wheels (origin at hub so they can spin) --------------------------
@@ -278,12 +358,19 @@ def build_forklift():
         ("WheelRL", -0.52, 1.25, 0.25, 0.2),
         ("WheelRR", 0.52, 1.25, 0.25, 0.2),
     ):
-        tyre = cyl(r, w, (x, y, r), rubber, axis="X", verts=28)
-        hub = cyl(r * 0.55, w + 0.01, (x, y, r), steel, axis="X", verts=20)
-        join([tyre, hub], name, origin=(x, y, r))
+        sx = 1 if x > 0 else -1
+        parts = [
+            rcyl(r, w, (x, y, r), rubber, axis="X", verts=36, bevel=0.05),
+            rcyl(r * 0.6, w + 0.012, (x, y, r), yellow, axis="X", verts=28, bevel=0.015),
+            rcyl(r * 0.3, w + 0.03, (x, y, r), steel, axis="X", verts=20, bevel=0.01),
+        ]
+        for i in range(6):  # wheel nuts
+            a = i * math.pi / 3
+            parts.append(cyl(0.018, w + 0.04, (x, y + math.cos(a) * r * 0.42, r + math.sin(a) * r * 0.42), dark, axis="X", verts=8))
+        join(parts, name, origin=(x, y, r))
 
     # warning beacon
-    join([cyl(0.07, 0.1, (0, 1.1, 2.3), beacon_m)], "Beacon")
+    join([cyl(0.04, 0.04, (0, 1.1, 2.31), dark), rcyl(0.07, 0.1, (0, 1.1, 2.38), beacon_m)], "Beacon")
     export("forklift")
 
 
@@ -316,10 +403,11 @@ def build_robot():
                   > A5 (wrist pitch, X) > A6 (flange, vertical, vacuum gripper) > GripLED
     """
     reset()
-    orange = mat("RobotOrange", (1.0, 0.2, 0.0), 0.15, 0.35)
-    black = mat("RobotBlack", (0.02, 0.02, 0.022), 0.3, 0.5)
-    grey = mat("RobotMotor", (0.35, 0.36, 0.38), 0.8, 0.35)
-    teal = mat("BaseRing", (0.0, 0.5, 0.55), 0.2, 0.4, emit=0.5)
+    orange = mat("RobotOrange", (0.9, 0.19, 0.005), 0.1, 0.28)
+    black = mat("RobotBlack", (0.02, 0.02, 0.022), 0.3, 0.45)
+    grey = mat("RobotMotor", (0.4, 0.41, 0.43), 0.85, 0.3)
+    plate = mat("BasePlate", (0.25, 0.26, 0.28), 0.6, 0.45)
+    teal = mat("BaseRing", (0.0, 0.55, 0.6), 0.2, 0.3, emit=1.5)
     rubber = mat("SuctionCup", (0.01, 0.01, 0.01), 0.0, 0.8)
     led = mat("GripLED", (0.1, 1.0, 0.3), 0.0, 0.3, emit=1.0)
 
@@ -328,44 +416,61 @@ def build_robot():
     p3 = (0, -sa, sh + l2)
     p5 = (0, -sa - l3, sh + l2)
     wz = sh + l2
+    side = 0.24  # the lower arm sits beside the turret, like on a heavy-payload robot
 
-    base = join([
-        box((1.1, 1.1, 0.06), (0, 0, 0.03), black),
-        cyl(0.62, 0.05, (0, 0, 0.085), teal, verts=48),
-        cyl(0.48, 0.05, (0, 0, 0.13), black, verts=48),
-        cyl(0.42, 0.28, (0, 0, 0.29), orange, verts=40),
-    ], "RobotBase")
-
-    a1 = join([
-        cyl(0.40, 0.14, (0, 0, 0.50), orange, verts=40),
-        box((0.62, 0.70, 0.36), (0, -0.12, 0.72), orange),
-        cyl(0.27, 0.56, p2, orange, axis="X", verts=32),
-        cyl(0.11, 0.32, (0, 0.27, 0.80), grey),
-        box((0.66, 0.06, 0.06), (0, 0.23, 0.56), black),
-    ], "A1")
-
-    a2 = join([
-        box((0.34, 0.38, l2), (0, -sa, sh + l2 / 2), orange),
-        cyl(0.25, 0.40, p2, orange, axis="X", verts=32),
-        cyl(0.21, 0.42, p3, orange, axis="X", verts=32),
-        cyl(0.15, 0.18, (0.37, -sa, sh), grey, axis="X"),
-        box((0.36, 0.05, l2 * 0.6), (0, -sa + 0.2, sh + l2 / 2), black),
-    ], "A2", origin=p2)
-
-    a3 = [
-        box((0.44, 0.62, 0.40), (0, -sa + 0.12, wz), orange),
-        box((0.26, 0.85, 0.26), (0, -sa - 0.675, wz), orange),
-        cyl(0.12, 0.4, (0, -sa - 0.45, wz), orange, axis="Y"),
+    # base: floor plate with a lit ring, black foot with the A1 bearing
+    base = [
+        rbox((1.25, 1.25, 0.06), (0, 0, 0.03), plate, 0.02),
+        rcyl(0.66, 0.035, (0, 0, 0.075), teal, verts=64, bevel=0.01),
+        rbox((0.92, 0.92, 0.16), (0, 0, 0.17), black, 0.08),
+        rcyl(0.46, 0.14, (0, 0, 0.31), black, verts=48, bevel=0.04),
     ]
-    for x in (-0.12, 0.0, 0.12):
-        a3.append(cyl(0.065, 0.30, (x, 0.12, wz + 0.05), grey, axis="Y"))
     for sx in (-1, 1):
-        a3.append(box((0.04, 0.26, 0.24), (sx * 0.13, -sa - l3 + 0.07, wz), orange))
+        for sy in (-1, 1):
+            base.append(cyl(0.025, 0.03, (sx * 0.54, sy * 0.54, 0.07), grey, verts=12))  # anchor bolts
+    base = join(base, "RobotBase")
+
+    # A1 carousel: round turret, shoulder yoke, A1/A2 motors, counterbalance housing
+    a1 = [
+        rcyl(0.45, 0.16, (0, 0, 0.46), orange, verts=48, bevel=0.05),
+        rbox((0.66, 0.74, 0.42), (0, -0.12, 0.72), orange, 0.14),
+        rcyl(0.29, 0.26, (-side + 0.05, -sa, sh), orange, axis="X", verts=40, bevel=0.06),  # shoulder bearing
+        rcyl(0.17, 0.2, (-side - 0.18, -sa, sh), grey, axis="X", bevel=0.03),  # A2 motor
+        rcyl(0.13, 0.04, (-side - 0.3, -sa, sh), black, axis="X", bevel=0.015),
+        rcyl(0.11, 0.3, (0.2, 0.3, 0.78), grey, bevel=0.03),  # A1 motor
+        rcyl(0.09, 0.04, (0.2, 0.3, 0.95), black, bevel=0.015),
+        rbox((0.5, 0.36, 0.3), (side - 0.05, 0.3, 0.85), black, 0.12),  # counterbalance housing
+    ]
+    a1 = join(a1, "A1")
+
+    # A2 lower arm: thick rounded link beside the turret, with a counterbalance cylinder
+    a2 = [
+        rcyl(0.27, 0.24, (side, -sa, sh), orange, axis="X", verts=40, bevel=0.06),
+        rcyl(0.22, 0.22, (side, -sa, sh + l2), orange, axis="X", verts=40, bevel=0.05),
+        rbox((0.22, 0.4, l2 - 0.1), (side, -sa, sh + l2 / 2), orange, 0.1),
+        rbox((0.235, 0.18, l2 * 0.55), (side, -sa, sh + l2 / 2), black, 0.06),  # side recess
+        rcyl(0.08, 0.7, (side + 0.05, -sa + 0.3, sh + 0.55), grey, bevel=0.03),  # counterbalance cylinder
+        cyl(0.035, 0.5, (side + 0.05, -sa + 0.3, sh + 1.05), mat("Chrome", (0.85, 0.86, 0.88), 1.0, 0.08)),
+    ]
+    a2 = join(a2, "A2", origin=p2)
+
+    # A3 arm: big rounded elbow with the wrist motors behind it, tapered forearm
+    a3 = [
+        rbox((0.5, 0.7, 0.5), (0.03, -sa + 0.1, wz), orange, 0.18),
+        cone(0.2, 0.13, l3 - 0.5, (0, -sa - 0.25 - (l3 - 0.5) / 2, wz + 0.02), orange, axis="Y"),
+        rbox((0.3, 0.3, 0.32), (0, -sa - l3 + 0.22, wz), orange, 0.1),  # wrist housing
+        cyl(0.02, l3 - 0.4, (0.16, -sa - (l3 - 0.4) / 2 - 0.2, wz + 0.13), black, axis="Y"),  # cable hose
+    ]
+    for x in (-0.13, 0.0, 0.13):
+        a3.append(rcyl(0.07, 0.3, (x, 0.12, wz + 0.06), grey, axis="Y", bevel=0.02))
+        a3.append(rcyl(0.055, 0.03, (x, 0.28, wz + 0.06), black, axis="Y", bevel=0.01))
+    for sx in (-1, 1):  # wrist yoke
+        a3.append(rbox((0.05, 0.24, 0.26), (sx * 0.13, -sa - l3 + 0.02, wz), orange, 0.05))
     a3 = join(a3, "A3", origin=p3)
 
     a5 = join([
-        cyl(0.10, 0.22, p5, orange, axis="X"),
-        box((0.20, 0.20, 0.12), (0, -sa - l3, wz - 0.08), orange),
+        rcyl(0.11, 0.21, p5, orange, axis="X", bevel=0.03),
+        rbox((0.19, 0.19, 0.14), (0, -sa - l3, wz - 0.08), orange, 0.06),
     ], "A5", origin=p5)
 
     # vacuum gripper: plate with four suction cups; the tool tip is the cups' contact face
@@ -505,45 +610,78 @@ def build_ctu():
     export("ctu")
 
 
-# --------------------------------------------------------------------------- AMR with carton rack
-# Shared with src/amr.js (AMR_DIM): rack levels and the two slot positions along the AMR's length.
-AMR_LEVELS = [0.45, 0.95, 1.45]
-AMR_SLOT_Y = 0.27
+# --------------------------------------------------------------------------- AMR + carton rack
+# Shared with src/amr.js (AMR_DIM / RACK_DIM).
+AMR_TOP = 0.33  # lift plate top at rest
+RACK_LEVELS = [0.55, 1.05, 1.55]  # deck tops of the carton rack
+RACK_SLOT_Y = 0.3  # two cartons per level, at +/- this along the rack's length
+RACK_CONTACT = 0.36  # underside of the rack's lifting plate (the AMR lifts it there)
 
 
 def build_amr():
-    """Autonomous mobile robot carrying a 3-level rack, two cartons deep per level (6 places).
+    """Low autonomous mobile robot that drives under a carton rack and lifts it.
+    Nodes: AMR (body) > LiftTop (lifting turntable: moves up and turns about the AMR centre).
     Three.js front (+Z) = Blender -Y."""
     reset()
     base = mat("AMRBase", (0.06, 0.065, 0.07), 0.4, 0.45)
     yellow = mat("AMRYellow", (1.0, 0.6, 0.0), 0.1, 0.4)
-    alu = mat("AMRRack", (0.6, 0.62, 0.65), 0.85, 0.35)
-    deck = mat("AMRDeck", (0.25, 0.27, 0.3), 0.6, 0.4)
     light = mat("AMRLight", (0.1, 1.0, 0.4), 0.0, 0.3, emit=3.0)
     rubber = mat("AMRTyre", (0.015, 0.015, 0.015), 0.0, 0.9)
     dark = mat("AMRDark", (0.02, 0.02, 0.025), 0.4, 0.5)
+    steel = mat("AMRSteel", (0.55, 0.56, 0.58), 0.9, 0.3)
 
-    L, W = 1.15, 0.72
+    L, W = 1.1, 0.7
     parts = [
-        box((W, L, 0.26), (0, 0, 0.17), base),
-        box((W + 0.02, L + 0.02, 0.03), (0, 0, 0.315), yellow),
-        box((W - 0.1, 0.02, 0.03), (0, -L / 2 - 0.005, 0.2), light),
-        box((W - 0.1, 0.02, 0.03), (0, L / 2 + 0.005, 0.2), light),
-        cyl(0.055, 0.05, (0, -L / 2 + 0.06, 0.36), dark),  # lidar
+        rbox((W, L, 0.24), (0, 0, 0.16), base, 0.05),
+        rbox((W + 0.02, L + 0.02, 0.035), (0, 0, 0.27), yellow, 0.015),
+        box((W - 0.12, 0.02, 0.03), (0, -L / 2 - 0.005, 0.18), light),
+        box((W - 0.12, 0.02, 0.03), (0, L / 2 + 0.005, 0.18), light),
+        box((0.02, L - 0.2, 0.03), (W / 2 + 0.005, 0, 0.18), light),
+        box((0.02, L - 0.2, 0.03), (-W / 2 - 0.005, 0, 0.18), light),
+        rcyl(0.055, 0.05, (0, -L / 2 + 0.06, 0.31), dark, bevel=0.01),  # lidar
+        rbox((0.16, 0.02, 0.06), (0, -L / 2 - 0.01, 0.12), dark, 0.01),  # front sensor
     ]
     for sx in (-1, 1):
-        for y in (-0.42, 0.42):
-            parts.append(cyl(0.06, 0.04, (sx * 0.33, y, 0.06), rubber, axis="X"))
-        for y in (-L / 2 + 0.03, L / 2 - 0.03):
-            parts.append(box((0.04, 0.04, AMR_LEVELS[-1] + 0.25 - 0.33), (sx * (W / 2 - 0.02), y, 0.33 + (AMR_LEVELS[-1] + 0.25 - 0.33) / 2), alu))
-        for h in AMR_LEVELS:
-            parts.append(box((0.02, L - 0.04, 0.06), (sx * (W / 2 - 0.02), 0, h + 0.025), alu))  # side guards
-    for h in AMR_LEVELS:
-        parts.append(box((W - 0.04, L - 0.04, 0.02), (0, 0, h - 0.01), deck))
-        parts.append(box((W - 0.04, 0.02, 0.05), (0, -L / 2 + 0.02, h + 0.02), alu))  # front stop
-    parts.append(box((W, L, 0.03), (0, 0, AMR_LEVELS[-1] + 0.25), alu))  # top frame
+        for y in (-0.38, 0.38):
+            parts.append(rcyl(0.06, 0.04, (sx * 0.31, y, 0.06), rubber, axis="X", bevel=0.015))
     join(parts, "AMR")
+    lift = join([
+        rcyl(0.25, 0.03, (0, 0, AMR_TOP - 0.015), steel, verts=40, bevel=0.008),  # turntable: origin on the AMR centre
+        box((0.36, 0.36, 0.008), (0, 0, AMR_TOP - 0.002), dark),
+        box((0.04, 0.2, 0.004), (0, -0.1, AMR_TOP + 0.002), yellow),  # shows the plate turning
+    ], "LiftTop")
+    set_parent(lift, bpy.data.objects["AMR"])
     export("amr")
+
+
+def build_cart_rack():
+    """Mobile carton rack the AMR carries: 3 decks, two cartons deep, on four legs with casters.
+    Origin on the floor at its centre; length along Blender Y (Three.js Z)."""
+    reset()
+    alu = mat("RackFrame", (0.6, 0.62, 0.65), 0.85, 0.35)
+    deck = mat("RackDeck", (0.2, 0.22, 0.25), 0.6, 0.4)
+    blue = mat("RackBlue", (0.02, 0.18, 0.55), 0.3, 0.4)
+    rubber = mat("Caster", (0.02, 0.02, 0.02), 0.0, 0.8)
+
+    lx, ly, top = 0.41, 0.63, RACK_LEVELS[-1] + 0.48
+    parts = []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(rbox((0.04, 0.04, top - 0.08), (sx * lx, sy * ly, 0.08 + (top - 0.08) / 2), alu, 0.01))
+            parts.append(rcyl(0.035, 0.03, (sx * lx, sy * ly, 0.035), rubber, axis="X", bevel=0.01))  # caster
+            parts.append(box((0.05, 0.05, 0.03), (sx * lx, sy * ly, 0.075), alu))
+        parts.append(rbox((0.04, 2 * ly, 0.05), (sx * lx, 0, RACK_CONTACT + 0.02), blue, 0.01))  # base rails
+        for h in RACK_LEVELS:
+            parts.append(box((0.02, 2 * ly, 0.06), (sx * (lx - 0.01), 0, h + 0.03), alu))  # side guards
+    parts.append(rbox((2 * lx, 0.06, 0.05), (0, 0, RACK_CONTACT + 0.025), blue, 0.01))  # lifting plate
+    parts.append(box((0.4, 0.4, 0.02), (0, 0, RACK_CONTACT + 0.01), blue))
+    for sy in (-1, 1):
+        parts.append(rbox((2 * lx, 0.04, 0.05), (0, sy * ly, RACK_CONTACT + 0.02), blue, 0.01))
+    for h in RACK_LEVELS:
+        parts.append(box((2 * lx - 0.02, 2 * ly - 0.02, 0.02), (0, 0, h - 0.01), deck))
+    parts.append(rbox((2 * lx + 0.04, 2 * ly + 0.04, 0.04), (0, 0, top), blue, 0.015))
+    join(parts, "CartRack")
+    export("cart_rack")
 
 
 if __name__ == "__main__":
@@ -554,4 +692,5 @@ if __name__ == "__main__":
     build_conveyor()
     build_ctu()
     build_amr()
+    build_cart_rack()
     print("[models] done ->", OUT)
