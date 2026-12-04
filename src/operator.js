@@ -367,9 +367,17 @@ export class Operator {
     return this.onTrolley.filter(Boolean).length;
   }
 
-  /** Nearest incoming rack (standing on its location) with cartons nobody is fetching yet. */
+  /**
+   * The incoming rack to fetch from: the one this operator has started on, until all its
+   * cartons are taken (so the cartons of one pallet stay together all the way back to their
+   * rack location), else the nearest one with cartons nobody is fetching yet.
+   */
   _target() {
-    const free = this.prod.slots.filter((s) => s.rack && !s.reserved && s.rack.load - s.rack.claims > 0);
+    const free = this.prod.slots.filter(
+      (s) => s.rack && !s.reserved && s.rack.load - s.rack.claims > 0 && (!s.rack.owner || s.rack.owner === this),
+    );
+    const mine = free.find((s) => s.rack.owner === this);
+    if (mine) return mine;
     const p = this.place.trolleyHome;
     return free.sort((a, b) => a.pos.distanceTo(p) - b.pos.distanceTo(p))[0] ?? null;
   }
@@ -386,6 +394,7 @@ export class Operator {
     const rack = s.rack;
     const k = Math.min(TROLLEY_SLOTS.length, rack.load - rack.claims);
     rack.claims += k;
+    rack.owner = rack.load - rack.claims > 0 ? this : null; // cartons left: this operator comes back for them
     rack.visits = (rack.visits ?? 0) + 1;
     const pl = this.place;
     const home = pl.trolleyHome.clone().setZ(pl.trolleyHome.z - (HANDLE - PIVOT)); // pivot at home

@@ -26,7 +26,8 @@ const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
  * Actions: drive (polyline) | turn | lift | fork | until (predicate) | wait | call
  */
 export class CTURobot {
-  constructor(model, opts, { park, yaw, handover, handoverYaw, out, back, door, doorZ, wallX }, amr, { name = 'CTU', lock = null } = {}) {
+  constructor(model, opts, { park, yaw, handover, handoverYaw, out, back, door, doorZ, wallX }, amr, { name = 'CTU', lock = null, fifo = false } = {}) {
+    this.fifo = fifo; // unload in the order the cartons were collected (else top shelf first)
     this.opts = opts;
     this.amr = amr;
     this.name = name;
@@ -121,7 +122,7 @@ export class CTURobot {
     ];
     // top shelf first; AMR fills bottom level first, far slot before near slot
     for (let n = 0; n < this.shelves.length; n++) {
-      const k = this.shelves.length - 1 - n;
+      const k = this.fifo ? n : this.shelves.length - 1 - n;
       steps.push(
         { type: 'lift', h: CTU_DIM.shelves[k] - trayY, status: `Unloading place ${k + 1}` },
         { type: 'fork', z: shelfZ - handlerZ, status: `Pulling carton from place ${k + 1}` },

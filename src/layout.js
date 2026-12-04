@@ -60,7 +60,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const inConvLength = 4;
   const inConvZ = zMax - 1.0; // conveyor centre line, parallel to the end wall
   const inConvX = wallX + 1.8; // conveyor start (room for CTU-2 between it and the front wall)
-  const pal2Z = inConvZ - 1.6;
+  // two pallet positions next to each other on the forklift lane (PAL-02 by the conveyor end,
+  // PAL-03 beside it), robot R2 between them and the conveyor
+  const pal2Z = inConvZ - 1.4;
+  const pal3Z = pal2Z - 1.4;
+  const robot2Z = (pal2Z + pal3Z) / 2;
 
   const root = new THREE.Group();
   root.name = 'Warehouse';
@@ -190,7 +194,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   });
   const stationSlots = [];
   let emptySlot = null;
-  let pal2Slot = null;
+  const palSlots = [];
   if (st) {
     // pallet position: the forklift sets a full pallet down here for the robot
     const label = 'PAL-01';
@@ -228,22 +232,26 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     emptySlot.capacity = st.emptyStackMax ?? 10;
     paintSpot(epos, 'EMPTY PALLETS', new THREE.Vector3(epos.x + 1.0, 0, emptyZ), Math.PI / 2, 0xffffff, '#e6e9ee');
 
-    // palletizing position: an empty pallet is filled here by robot R2, then put away
-    const pLabel = 'PAL-02';
-    const pid = graph.addNode(`N-${pLabel}`, xDock, pal2Z, { name: 'Palletizing pallet position' });
-    lane.push([pal2Z, pid]);
-    const ppos = new THREE.Vector3(palletX, 0, pal2Z);
-    pal2Slot = addSlot(
-      {
-        kind: 'palletizer', label: pLabel, node: pid, yaw: -Math.PI / 2, height: 0, robot: 'R2',
-        approach: xDock - palletX - FORK_CENTER, pos: ppos, rotY: -Math.PI / 2,
-      },
-      [1.1, 1.5, 1.3],
-      ppos.clone().setY(0.76),
-      root,
-    );
-    pal2Slot.placed = 0;
-    paintSpot(ppos, pLabel, new THREE.Vector3(ppos.x + 1.0, 0, pal2Z), Math.PI / 2, 0x5cff8d, '#5cff8d');
+    // palletizing positions: robot R2 fills an empty pallet here with the commissioned cartons
+    // of one origin pallet, then the forklift takes it back to that pallet's rack location
+    [['PAL-02', pal2Z], ['PAL-03', pal3Z]].forEach(([pLabel, z]) => {
+      const pid = graph.addNode(`N-${pLabel}`, xDock, z, { name: `Palletizing pallet position ${pLabel}` });
+      lane.push([z, pid]);
+      const ppos = new THREE.Vector3(palletX, 0, z);
+      const ps = addSlot(
+        {
+          kind: 'palletizer', label: pLabel, node: pid, yaw: -Math.PI / 2, height: 0, robot: 'R2',
+          approach: xDock - palletX - FORK_CENTER, pos: ppos, rotY: -Math.PI / 2,
+        },
+        [1.1, 1.5, 1.3],
+        ppos.clone().setY(0.76),
+        root,
+      );
+      ps.placed = 0;
+      ps.group = null; // origin location label of the cartons being stacked here
+      palSlots.push(ps);
+      paintSpot(ppos, pLabel, new THREE.Vector3(ppos.x + 1.0, 0, z), Math.PI / 2, 0x5cff8d, '#5cff8d');
+    });
   }
   lane.push([zMin + 1.6, home]);
   lane.sort((a, b) => a[0] - b[0]);
@@ -585,7 +593,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // to the infeed conveyor, where it puts the cartons down one by one. Robot R2 stacks them onto
   // the pallet at PAL-02, and the forklift puts the full pallet away.
   let palletizer = null;
-  if (st && pc && belt && pal2Slot) {
+  if (st && pc && belt && palSlots.length) {
     const near = [...prodDoors].filter((k) => k !== prodDoor).sort((a, b) => Math.abs(aisleZ(a) - belt.start.z) - Math.abs(aisleZ(b) - belt.start.z))[0];
     const dZ = aisleZ(near ?? prodDoor);
     const park = new THREE.Vector3(belt.start.x + belt.length + 0.77, 0, belt.start.z);
@@ -593,7 +601,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     const crossZ = ctuPark.z + 0.8 + 0.43 + 0.33; // just past CTU-1 at the conveyor end
     const eastX = convX + 1.75; // between CTU-1's path and the empty-pallet area
     const dock = new THREE.Vector3(inConvX - 0.77, 0, inConvZ); // CTU-2 facing the conveyor start
-    const approachZ = pal2Z - 2.5; // across to the corner, clear of robot R2
+    const approachZ = pal3Z - 1.9; // across to the corner, clear of robot R2
     const V = (x, z) => new THREE.Vector3(x, 0, z);
     const out = [
       { p: V(park.x, dZ) }, { p: V(stripX, dZ) }, { p: V(stripX, crossZ) },
@@ -606,8 +614,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       { p: V(stripX, dZ) }, { p: V(park.x, dZ) }, { p: park.clone() },
     ];
     palletizer = {
-      robot: { pos: new THREE.Vector3(robotX, 0, pal2Z), yaw: Math.PI / 2 },
-      slot: pal2Slot,
+      robot: { pos: new THREE.Vector3(robotX, 0, robot2Z), yaw: Math.PI / 2 },
+      slots: palSlots,
       conveyor: { start: new THREE.Vector3(inConvX, 0, inConvZ), yaw: Math.PI / 2, length: inConvLength },
       ctu: {
         park, yaw: -Math.PI / 2, handover: dock, handoverYaw: Math.PI / 2, out, back,
@@ -715,7 +723,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     rackSlots: slots.filter((s) => s.kind === 'rack'),
     stationSlots,
     emptySlot,
-    pal2Slot,
+    palSlots,
     palletizer,
     doors,
     productionDoor: st && prodDoor >= 0 ? doors[prodDoor] : null,

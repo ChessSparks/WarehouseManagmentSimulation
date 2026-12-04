@@ -118,10 +118,12 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
     if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · ${s.boxesLeft} cartons</span>`;
     if (s.pallet && s.kind === 'palletizer') {
-      return s.sku?.startsWith('FG-')
-        ? `<span class="badge full">${esc(s.sku)} · FULL, to storage</span>`
-        : `<span class="badge res">STACKING · ${s.placed}/6 cartons</span>`;
+      const dest = s.group ? `back to ${esc(s.group)}` : 'to storage';
+      if (s.done) return `<span class="badge full">${esc(s.sku)} · DONE, ${dest}</span>`;
+      if (s.group !== null) return `<span class="badge res">STACKING for ${esc(s.group || 'first pallet')} · ${s.placed} cartons</span>`;
+      return '<span class="badge empty">EMPTY PALLET</span>';
     }
+    if (s.kind === 'rack' && !s.pallet && s.awaitReturn) return `<span class="badge res">AWAITING RETURN · ${esc(s.awaitReturn)}</span>`;
     if (s.pallet) return `<span class="badge full">${esc(s.sku)}</span>`;
     return '<span class="badge empty">EMPTY</span>';
   }
@@ -143,7 +145,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           : s.kind === 'station'
             ? `<span>Area</span><span>Robot pallet position (robot ${s.robot})</span>`
           : s.kind === 'palletizer'
-            ? `<span>Area</span><span>Palletizing position (robot ${s.robot} stacks commissioned cartons)</span>`
+            ? `<span>Area</span><span>Palletizing position (robot ${s.robot} stacks the commissioned cartons of one pallet, which then goes back to its rack location)</span>`
             : `<span>Area</span><span>Empty pallet area (stack)</span>`;
       const busy = s.reserved;
       const btns = [];
@@ -152,7 +154,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           btns.push('<button class="primary" data-act="feed">→ Robot (PAL-01)</button>');
         }
         if (s.kind === 'station' && !s.boxesLeft) btns.push('<button class="primary" data-act="empties">Empty → EMPTY-PAL</button>');
-        if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft) && (s.kind !== 'palletizer' || line?.pal?.full)) {
+        if (s.sku !== 'EMPTY' && (s.kind !== 'station' || !s.boxesLeft) && (s.kind !== 'palletizer' || line?.pal?.isDone(s))) {
           btns.push('<button data-act="moveto">Move to…</button>');
         }
       }
@@ -342,7 +344,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const here = c2.atPark ? '<span class="badge full">AT PRODUCTION CONVEYOR</span>' : '<span class="badge res">AWAY</span>';
     return `CTU-2 ${here} · places ${c2.stored}/${c2.shelves.length}<br>${esc(c2.state)}
       <br>Infeed conveyor: ${P.infeed.items.length} cartons · Robot ${P.name}: ${esc(P.state)}
-      <br>${P.slot.label}: ${P.slot.pallet ? statusBadge(P.slot) : '—'}
+      ${P.slots.map((sl) => `<br>${sl.label}: ${sl.pallet ? statusBadge(sl) : sl.reserved ? '<span class="badge res">PALLET INCOMING</span>' : '—'}`).join('')}
       <br>${P.stacked} cartons palletized · ${P.pallets} pallets finished`;
   }
 

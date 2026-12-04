@@ -13,21 +13,26 @@ const wrapHalf = (a) => {
 };
 
 /**
- * Palletizing station (the return line), in the rack warehouse beyond the CTU → AMR handover:
+ * Palletizing station (the return line), in the corner at the end wall of the rack warehouse:
  *
  *   CTU-2 collects six commissioned cartons at the end of the production conveyor, drives
  *   through production door 2 into the rack warehouse and puts them one by one on the infeed
- *   conveyor. Robot arm R2 picks each carton at the end of the infeed conveyor and stacks it
- *   onto the pallet at PAL-02 (six per pallet, the same 3 x 2 layer as incoming pallets).
- *   A full pallet is put away into a free rack location by the forklift, which also brings the
- *   next empty pallet from the empty-pallet stack (see Dispatcher).
+ *   conveyor (in the order it collected them). Robot arm R2 picks each carton at the end of the
+ *   infeed conveyor and stacks it onto a pallet (the same 3 x 2 layer as incoming pallets).
+ *
+ *   Every carton remembers the rack location its pallet came from (its origin; see
+ *   DepalletizingLine.palletArrived). The cartons of one origin are stacked together on one
+ *   pallet, at PAL-02 or PAL-03: a position takes the next origin when its pallet is empty.
+ *   Once all cartons of the origin are on it, the forklift takes the pallet back to that very
+ *   rack location (kept free for it), and brings the next empty pallet from the stack.
  */
 export class PalletizingLine {
   constructor({ group, info, models, cfg, RobotArm, lock, source, log }) {
     this.cfg = cfg;
     this.log = log || (() => {});
-    this.slot = info.slot;
-    this.slot.cell = this;
+    this.slots = info.slots;
+    for (const sl of this.slots) sl.cell = this;
+    this.expected = new Map(); // origin label → number of cartons that came off that pallet
     this.name = 'R2';
 
     this.infeed = new WallConveyor(models.conveyor, info.conveyor, 0.5, { name: 'Palletizing infeed conveyor', ship: false });
@@ -71,31 +76,49 @@ export class PalletizingLine {
       put: (box) => infeed.put(box, IN_S),
       depart: () => {},
     };
-    this.ctu = new CTURobot(models.ctu.clone(), cfg.ctu, info.ctu, target, { name: 'CTU-2', lock });
+    this.ctu = new CTURobot(models.ctu.clone(), cfg.ctu, info.ctu, target, { name: 'CTU-2', lock, fifo: true });
     group.add(this.ctu.root);
     source.taker = this.ctu;
 
     this.stacked = 0; // cartons put on pallets
     this.pallets = 0; // full pallets finished
-    if (this.slot.pallet) this.palletArrived(this.slot);
+    for (const sl of this.slots) if (sl.pallet) this.palletArrived(sl, true);
   }
 
-  get state() {
-    return this.robot.busy ? this.robot.state : this.waiting;
+  /** The cartons of a depalletized pallet: n of them, from rack location `origin` (or null). */
+  expect(origin, n) {
+    this.expected.set(origin, (this.expected.get(origin) ?? 0) + n);
+  }
+  /** Group key of a carton: its origin location label, or '' when unknown. */
+  static key(box) {
+    return box.userData.origin ?? '';
   }
 
   // ------------------------------------------------------------------ pallet position (called by the dispatcher)
-  palletArrived(slot) {
+  palletArrived(slot, quiet = false) {
     const load = slot.pallet.getObjectByName('Load');
     if (load && !load.children.length) load.scale.y = 1; // fresh layer on an emptied pallet
     slot.placed = load?.children.length ?? 0;
-    this.log(`${slot.label}: empty pallet in position for robot ${this.name}`);
+    slot.group = null;
+    slot.done = false;
+    if (!quiet) this.log(`${slot.label}: empty pallet in position for robot ${this.name}`);
   }
   palletRemoved(slot) {
     slot.placed = 0;
+    slot.group = null;
+    slot.done = false;
   }
-  get full() {
-    return !!this.slot.pallet && this.slot.placed >= this.capacity;
+  /** A finished pallet, waiting for the forklift to take it back to its origin. */
+  isDone(slot) {
+    return !!slot.pallet && slot.done;
+  }
+  get state() {
+    return this.robot.busy ? this.robot.state : this.waiting;
+  }
+  /** Where a carton of group `key` goes: the pallet already collecting it, or an empty one. */
+  _positionFor(key) {
+    const ok = (sl) => sl.pallet && !sl.reserved && !sl.done && sl.placed < this.capacity;
+    return this.slots.find((sl) => ok(sl) && sl.group === key) ?? this.slots.find((sl) => ok(sl) && sl.group === null && sl.placed === 0) ?? null;
   }
 
   update(dt) {
@@ -114,14 +137,14 @@ export class PalletizingLine {
   }
 
   _plan() {
-    const sl = this.slot;
-    if (!sl.pallet) return this._idle(sl.reserved ? 'Waiting: empty pallet on its way' : 'Waiting for an empty pallet');
-    if (sl.reserved) return this._idle('Waiting: forklift taking the pallet');
-    if (sl.placed >= this.capacity) return this._idle('Pallet full: waiting for the forklift');
     const it = this.infeed.front();
     if (!it) return this._idle('Waiting for cartons');
-
     const box = it.mesh;
+    const key = PalletizingLine.key(box);
+    const sl = this._positionFor(key);
+    if (!sl) return this._idle(`Waiting for a free pallet for the cartons of ${key || 'the first pallet'}`);
+    sl.group = key;
+
     box.updateMatrixWorld(true);
     const bb = new THREE.Box3().setFromObject(box);
     const h = bb.max.y - bb.min.y;
@@ -153,7 +176,7 @@ export class PalletizingLine {
       { type: 'joint', to: place.clone().setY(safe), yaw: placeYaw, status: `Moving carton to ${sl.label}` },
       { type: 'line', to: place.clone().setY(place.y + 0.1), status: `Stacking on ${sl.label} (${i + 1}/${this.capacity})` },
       { type: 'line', to: place, slow: true, status: `Stacking on ${sl.label} (${i + 1}/${this.capacity})` },
-      { type: 'call', fn: () => this._release(box, load, i) },
+      { type: 'call', fn: () => this._release(sl, box, load, i) },
       { type: 'wait', t: 0.2, status: 'Vacuum off' },
       { type: 'line', to: place.clone().setY(place.y + 0.3), status: 'Retracting' },
     ]);
@@ -165,18 +188,21 @@ export class PalletizingLine {
     this.robot.setLed(true);
   }
 
-  _release(box, load, i) {
+  _release(sl, box, load, i) {
     load.attach(box);
     box.position.copy(this.places[i].pos);
     box.rotation.set(0, this.places[i].rot, 0);
     this.robot.setLed(false);
-    const sl = this.slot;
     sl.placed++;
     this.stacked++;
-    if (sl.placed >= this.capacity) {
+    const want = Math.min(this.capacity, this.expected.get(sl.group) ?? this.capacity);
+    if (sl.placed >= want) {
+      this.expected.set(sl.group, (this.expected.get(sl.group) ?? want) - sl.placed);
+      sl.done = true;
       sl.sku = `FG-${Math.floor(10000 + Math.random() * 89999)}`;
       this.pallets++;
-      this.log(`${sl.label}: pallet ${sl.sku} full (${this.capacity} commissioned cartons), ready for storage`);
+      const where = sl.group ? `back to ${sl.group}` : 'into storage';
+      this.log(`${sl.label}: all ${sl.placed} commissioned cartons${sl.group ? ` of ${sl.group}` : ''} stacked (${sl.sku}), going ${where}`);
     }
   }
 }

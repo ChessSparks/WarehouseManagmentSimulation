@@ -317,9 +317,19 @@ export class DepalletizingLine {
   }
 
   // ------------------------------------------------------------------ pallet positions (called by the dispatcher)
-  palletArrived(slot, quiet = false) {
-    slot.boxesLeft = this._cartons(slot).length;
+  /**
+   * origin: the rack location the pallet came from. Its cartons remember it, and after
+   * commissioning they are palletized together and go back there (see PalletizingLine).
+   */
+  palletArrived(slot, quiet = false, origin = null) {
+    const cartons = this._cartons(slot);
+    slot.boxesLeft = cartons.length;
     if (!slot.boxesLeft) slot.sku = 'EMPTY';
+    if (cartons.length && this.pal) {
+      for (const c of cartons) c.userData.origin = origin?.label ?? null;
+      this.pal.expect(origin?.label ?? '', cartons.length);
+      if (origin) origin.awaitReturn = slot.sku; // keep the location free for the return
+    }
     if (!quiet) this.log(`${slot.label}: pallet ${slot.sku} in position for robot ${slot.cell.name}`);
   }
 

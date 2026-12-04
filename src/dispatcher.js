@@ -37,7 +37,10 @@ export class Dispatcher {
       if (!(from?.pallet || (stackFrom && from.stack.length)) || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
       if (stackFrom && to?.kind !== 'palletizer') return `Empty pallets from ${from.label} only go to the palletizing position`;
       if (to?.kind === 'palletizer' && !stackFrom && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
-      if (from.kind === 'palletizer' && from.placed > 0 && !this.line?.pal?.full) return `${from.label} is still being stacked`;
+      if (from.kind === 'palletizer' && from.placed > 0 && !this.line?.pal?.isDone(from)) return `${from.label} is still being stacked`;
+      if (to?.awaitReturn && !(from.kind === 'palletizer' && from.group === to.label)) {
+        return `${to.label} is kept free: its commissioned cartons come back there`;
+      }
       if (stackFrom) task.sku = 'EMPTY';
       if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;
       if (from === to) return 'Source and destination are the same';
@@ -145,7 +148,7 @@ export class Dispatcher {
     }
     const p = slot.pallet;
     this.f.carriage.attach(p);
-    this.f.load = { pallet: p, sku: slot.sku };
+    this.f.load = { pallet: p, sku: slot.sku, origin: slot.kind === 'rack' ? slot : null };
     this.onLog(`Picked ${slot.sku} from ${slot.label}`);
     slot.pallet = null;
     slot.sku = null;
@@ -154,7 +157,7 @@ export class Dispatcher {
   }
 
   _detach(slot) {
-    const { pallet, sku } = this.f.load;
+    const { pallet, sku, origin } = this.f.load;
     if (slot.kind === 'empties') {
       this.L.palletGroup.attach(pallet);
       pallet.position.copy(slot.pos).setY(slot.height);
@@ -166,8 +169,11 @@ export class Dispatcher {
     }
     this.L.putPallet(slot, pallet, sku);
     this.f.load = null;
-    this.onLog(`Stored ${sku} at ${slot.label}`);
-    if (slot.kind === 'station') this.line?.palletArrived(slot);
+    if (slot.awaitReturn) {
+      this.onLog(`Returned ${sku} to ${slot.label}: its cartons are back where they came from`);
+      slot.awaitReturn = null;
+    } else this.onLog(`Stored ${sku} at ${slot.label}`);
+    if (slot.kind === 'station') this.line?.palletArrived(slot, false, origin);
     if (slot.kind === 'palletizer') this.line?.pal?.palletArrived(slot);
   }
 
@@ -201,7 +207,7 @@ export class Dispatcher {
 
   /** Empty rack slot for a put-away: random, slightly preferring lower levels. */
   putawayTarget() {
-    const empty = this.freeSlots('rack', false);
+    const empty = this.freeSlots('rack', false).filter((s) => !s.awaitReturn);
     if (!empty.length) return null;
     empty.sort((a, b) => a.level + Math.random() * 2.5 - (b.level + Math.random() * 2.5));
     return empty[0];
@@ -243,12 +249,16 @@ export class Dispatcher {
       if (s.boxesLeft > 0 || !this.emptiesTarget()) continue;
       if (!this.add({ type: 'move', from: s, to: e })) this.tasks.unshift(this.tasks.pop()); // do it next
     }
-    // palletizing: a full pallet goes into storage, and the next empty pallet comes from the stack
-    const P = this.L.pal2Slot;
+    // palletizing: a finished pallet goes back to the rack location its cartons came from (or
+    // into storage when that is unknown), and the next empty pallet comes from the stack
     const pal = this.line?.pal;
-    if (P && pal && !P.reserved) {
-      if (pal.full) {
-        const to = this.putawayTarget();
+    for (const P of pal ? this.L.palSlots ?? [] : []) {
+      if (P.reserved) continue;
+      if (pal.isDone(P)) {
+        const home = P.group ? this.L.slotByLabel.get(P.group) : null;
+        let to = home && !home.pallet && !home.reserved ? home : null;
+        if (!to && home && !home.reserved) home.awaitReturn = null; // taken meanwhile: store elsewhere
+        to ??= this.putawayTarget();
         if (to && !this.add({ type: 'move', from: P, to })) this.tasks.unshift(this.tasks.pop());
       } else if (!P.pallet && !e.reserved && e.stack.length) {
         if (!this.add({ type: 'move', from: e, to: P })) this.tasks.unshift(this.tasks.pop());
