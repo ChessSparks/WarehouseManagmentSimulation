@@ -362,8 +362,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       (Math.abs(p.x - x5) < 0.9 && p.z > p5.z - 1 && p.z < bz + 1); // up to IN-05
 
     // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle;
-    // both operators commission at all three, taking the next free one in turn
-    const commissionDesk = { OP1: 0, OP2: 2 }; // where each one starts
+    // every carton is commissioned on all three, in turn
     [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
       const pos = P(px, py);
       paintSpot(pos, `DESK-${i + 1}`, pos.clone().setX(pos.x + spotW / 2 + 0.25), Math.PI / 2, 0x8fb7ff, '#8fb7ff', spotW / 2, spotD / 2);
@@ -391,7 +390,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     belt = { start: new THREE.Vector3(beltX0, 0, zTop + 0.6), yaw: -Math.PI / 2, length: Math.floor((beltX0 - pX0 - 0.4) / SEG_L) * SEG_L };
     const beltStandZ = belt.start.z + 0.75;
     const leftWalk = P(190, 0).x;
-    [['OP1', [239, 231], commissionDesk.OP1], ['OP2', [263, 463], commissionDesk.OP2]].forEach(([name, [tx, ty], desk]) => {
+    const deskLane = leftWalk - 0.2; // trolley lane past the desk racks, clear of the operators' homes
+    [['OP1', [239, 231]], ['OP2', [263, 463]]].forEach(([name, [tx, ty]]) => {
       const T = P(tx, ty); // trolley home (centre)
       const S = T.clone().setZ(T.z - 1.15); // operator stands behind the trolley handle, facing +Z
       const tag = new THREE.Mesh(
@@ -409,10 +409,9 @@ export function buildWarehouse(scene, cfg, models, renderer) {
           face: new THREE.Vector3(deskFaceX, 0, z), // where the operator works
           park: new THREE.Vector3(parkPivotX, 0, z + parkZ), // trolley pivot when parked there
         })),
-        firstDesk: desk,
-        lane: leftWalk, // trolleys go to the desk racks and the conveyor along the left walkway
+        lane: deskLane, // trolleys go to the desk racks and the conveyor along the left walkway
         beltPivotZ: beltStandZ + 0.6, // trolley pivot at the conveyor (operator between it and the belt)
-        beltS: belt.start.x - leftWalk, // where on the belt the cartons are put
+        beltS: belt.start.x - deskLane, // where on the belt the cartons are put
         walkways: { 190: P(190, 0).x, 310: P(310, 0).x },
       });
     });
@@ -444,10 +443,14 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   if (pc) addFloor(pX0, wallX, zTop, zBot);
 
   // Walls face inward only, so the camera can look in from outside. The wall shared by the two
-  // halls has a real opening at the production door and is only drawn from inside a hall.
+  // halls has real openings at the production doors (every door into the production hall) and
+  // is only drawn from inside a hall.
   const wallMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.9 });
   const sharedWalls = [];
-  const doorHole = { z: handZ, w: 3.4, h: 3.8 };
+  const prodDoors = new Set(
+    pc ? cfg.aisles.map((_, k) => k).filter((k) => aisleZ(k) - 1.7 > zTop && aisleZ(k) + 1.7 < zBot) : [],
+  );
+  const doorHoles = [...prodDoors].map((k) => ({ z: aisleZ(k), w: 3.4, h: 3.8 }));
   function wallMesh(w, holes) {
     const shape = new THREE.Shape();
     shape.moveTo(-w / 2, 0);
@@ -472,7 +475,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
     const box = { x0, x1, z0, z1 };
     // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
-    const hole = (side) => (shared === side && pc ? [{ c: side === 'minX' ? zc - doorHole.z : doorHole.z - zc, w: doorHole.w, h: doorHole.h }] : []);
+    const hole = (side) =>
+      shared === side && pc ? doorHoles.map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h })) : [];
     const walls = [
       [wallMesh(z1 - z0, hole('minX')), [x0, zc], Math.PI / 2, 'minX'],
       [wallMesh(z1 - z0, hole('maxX')), [x1, zc], -Math.PI / 2, 'maxX'],
@@ -500,10 +504,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     }
   }
 
-  // roller doors in the front wall; the production-hall door opens for the AMR (door.open = 0..1)
+  // roller doors in the front wall. Doors into the production hall are production doors; the
+  // one at the CTU handover opens for the AMR (door.open = 0..1), the others stay shut.
   const doors = [];
   cfg.aisles.forEach((A, k) => {
-    const isProd = st && k === prodDoor;
+    const isProd = prodDoors.has(k);
     if (!isProd) {
       const doorway = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.MeshBasicMaterial({ color: 0x0b0d11 }));
       doorway.position.set(wallX + 0.012, 1.9, aisleZ(k));
@@ -535,7 +540,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       new THREE.PlaneGeometry(1.6, 0.8),
       new THREE.MeshBasicMaterial({
         map: isProd
-          ? signTexture('PRODUCTION', 'HALL / WAREHOUSE', renderer, { bg: '#0f5132', accent: '#5cff8d' })
+          ? signTexture('PRODUCTION', k === prodDoor ? `DOOR ${k + 1} · AMR` : `DOOR ${k + 1}`, renderer, { bg: '#0f5132', accent: '#5cff8d' })
           : signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }),
       }),
     );
