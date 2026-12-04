@@ -27,12 +27,13 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const xBack = (n - 1) * W + W / 2 + cfg.crossAisleWidth / 2;
   const xDock = xFront - cfg.crossAisleWidth / 2 - 2.5;
   // Front of the building: the depalletizing station. A pallet position on the forklift lane,
-  // a robot arm behind it, a conveyor along the wall to a CTU robot, and an empty-pallet area.
+  // a robot arm behind it, a conveyor along the wall to a CTU robot, the CTU → AMR handover in
+  // front of the production-hall door, and an empty-pallet area.
   const st = cfg.station;
   const palletX = xDock - 3.0;
   const robotX = palletX - 1.7;
   const convX = robotX - 1.6;
-  const wallX = st ? convX - 1.4 : palletX - 2.6;
+  const wallX = st ? convX - 3.0 : palletX - 2.6; // room behind the conveyor for the CTU → AMR handover
   const aisleZ = (k) => k * pitch;
   const zMin = -rowOffset - D / 2 - 3;
   let zMax = aisleZ(cfg.aisles.length - 1) + rowOffset + D / 2 + 3;
@@ -46,8 +47,12 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const convLength = Math.ceil((st?.conveyorLength ?? 8) / SEG) * SEG;
   const convEndZ = convStartZ + convLength;
   const ctuPark = new THREE.Vector3(convX, 0, convEndZ + 0.77);
-  const outbound = new THREE.Vector3(convX, 0, ctuPark.z + 5);
-  if (st) zMax = Math.max(zMax, outbound.z + 2, emptyZ + 3);
+  // handover: the CTU faces the wall (-X) with an AMR between it and the production-hall door
+  const prodDoor = cfg.aisles.findIndex((_, k) => aisleZ(k) > ctuPark.z + 2.5);
+  const handZ = prodDoor >= 0 ? aisleZ(prodDoor) : ctuPark.z + 4;
+  const ctuHand = new THREE.Vector3(convX, 0, handZ);
+  const amrSpot = new THREE.Vector3(convX - 1.475, 0, handZ);
+  if (st) zMax = Math.max(zMax, handZ + 3, emptyZ + 3);
 
   const root = new THREE.Group();
   root.name = 'Warehouse';
@@ -245,14 +250,17 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const station = st && {
     cells: [{ name: 'R1', robot: { pos: new THREE.Vector3(robotX, 0, palZ), yaw: Math.PI / 2 }, slots: stationSlots }],
     conveyor: { pos: new THREE.Vector3(convX, 0, convStartZ), yaw: 0, length: convLength, segment: SEG },
-    ctu: { park: ctuPark, yaw: Math.PI, route: [outbound] },
+    ctu: { park: ctuPark, yaw: Math.PI, handover: ctuHand, handoverYaw: -Math.PI / 2 },
+    amr: { spot: amrSpot, yaw: -Math.PI / 2, outsideX: wallX - 2.2 },
     emptySlot,
   };
   if (st) {
     // CTU route paint + floor text
     const ctuMat = new THREE.MeshBasicMaterial({ color: 0x3ad7ff, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
-    root.add(new THREE.Mesh(ribbonGeometry([[ctuPark, outbound]], 0.1, 0.005), ctuMat));
-    paintSpot(outbound, 'OUTBOUND', new THREE.Vector3(outbound.x + 1.0, 0, outbound.z), Math.PI / 2, 0x3ad7ff, '#3ad7ff');
+    root.add(new THREE.Mesh(ribbonGeometry([[ctuPark, ctuHand]], 0.1, 0.005), ctuMat));
+    const amrMat = new THREE.MeshBasicMaterial({ color: 0x5cff8d, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+    root.add(new THREE.Mesh(ribbonGeometry([[amrSpot, new THREE.Vector3(wallX, 0, handZ)]], 0.1, 0.005), amrMat));
+    paintSpot(amrSpot, 'AMR', new THREE.Vector3(amrSpot.x, 0, handZ - 1.05), 0, 0x5cff8d, '#5cff8d');
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(3.2, 1.6),
       new THREE.MeshBasicMaterial({ map: signTexture('DEPAL', 'PALLET → ROBOT → CONVEYOR → CTU', renderer, { bg: '#7a2e00' }) }),
@@ -284,22 +292,42 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   room.receiveShadow = true;
   root.add(room);
 
-  // dock doors
+  // roller doors in the front wall; the production-hall door opens for the AMR (door.open = 0..1)
+  const doors = [];
   cfg.aisles.forEach((A, k) => {
+    const isProd = st && k === prodDoor;
+    const doorway = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.MeshBasicMaterial({ color: 0x0b0d11 }));
+    doorway.position.set(wallX + 0.012, 1.9, aisleZ(k));
+    doorway.rotation.y = Math.PI / 2;
+    root.add(doorway);
+    const shutter = new THREE.Group();
     const door = new THREE.Mesh(
       new THREE.BoxGeometry(0.1, 3.8, 3.4),
       new THREE.MeshStandardMaterial({ color: 0x5b6470, metalness: 0.5, roughness: 0.5 }),
     );
     door.position.set(wallX + 0.06, 1.9, aisleZ(k));
-    root.add(door);
+    shutter.add(door);
     for (let s = 0; s < 12; s++) {
       const slat = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.03, 3.4), new THREE.MeshStandardMaterial({ color: 0x3c434c }));
       slat.position.set(wallX + 0.12, 0.2 + s * 0.3, aisleZ(k));
-      root.add(slat);
+      shutter.add(slat);
     }
+    root.add(shutter);
+    doors.push({
+      shutter,
+      open: 0,
+      set(v) {
+        this.open = Math.max(0, Math.min(1, v));
+        shutter.position.y = this.open * 3.6;
+      },
+    });
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(1.6, 0.8),
-      new THREE.MeshBasicMaterial({ map: signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }) }),
+      new THREE.MeshBasicMaterial({
+        map: isProd
+          ? signTexture('PRODUCTION', 'HALL / WAREHOUSE', renderer, { bg: '#0f5132', accent: '#5cff8d' })
+          : signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }),
+      }),
     );
     sign.position.set(wallX + 0.12, 4.4, aisleZ(k));
     sign.rotation.y = Math.PI / 2;
@@ -352,7 +380,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   function makePallet() {
     const p = models.pallet.clone();
     const load = p.getObjectByName('Load');
-    if (load) load.scale.y = 0.55 + Math.random() * 0.5;
+    if (load) load.scale.y = 0.75 + Math.random() * 0.3; // carton height varies per pallet
     return p;
   }
   const randomSku = () => `SKU-${Math.floor(10000 + Math.random() * 89999)}`;
@@ -373,6 +401,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     rackSlots: slots.filter((s) => s.kind === 'rack'),
     stationSlots,
     emptySlot,
+    doors,
+    productionDoor: st && prodDoor >= 0 ? doors[prodDoor] : null,
     station,
     home: { node: home, yaw: Math.PI },
     putPallet,

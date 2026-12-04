@@ -70,7 +70,9 @@ export function signTexture(big, small, renderer, { bg = '#14408a', fg = '#fffff
   g.fillStyle = fg;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.font = 'bold 120px "Segoe UI", Arial, sans-serif';
+  let size = 120; // shrink long words to fit
+  do g.font = `bold ${size}px "Segoe UI", Arial, sans-serif`;
+  while (g.measureText(big).width > c.width - 40 && (size -= 6) > 30);
   g.fillText(big, c.width / 2, 100);
   g.font = '600 34px "Segoe UI", Arial, sans-serif';
   g.fillText(small, c.width / 2, 190);

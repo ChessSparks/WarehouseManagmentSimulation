@@ -6,11 +6,12 @@ Run headless (or use `npm run models`):
 
 Outputs:
     public/models/rack_bay.glb   one pallet-rack bay (uprights, beams, decks)
-    public/models/pallet.glb     pallet + one carton ("Pallet", "Load" nodes)
+    public/models/pallet.glb     pallet + six cartons ("Pallet", "Load" > "Carton1".."Carton6")
     public/models/forklift.glb   forklift with animatable parts
-    public/models/robot_arm.glb  6-axis robot arm with claw gripper (joints A1..A6, jaws JawA/JawB)
+    public/models/robot_arm.glb  6-axis robot arm with vacuum gripper (joint nodes A1..A6)
     public/models/conveyor.glb   2 m belt-conveyor segment (tiled along the line in Three.js)
-    public/models/ctu.glb        CTU robot: chassis + 5 shelves ("CTU") and a lifting handler ("Lift")
+    public/models/ctu.glb        CTU robot: chassis + 6 shelves ("CTU") > handler ("Lift") > telescopic fork ("Fork")
+    public/models/amr.glb        AMR with a 3-level rack, 6 carton places
     blender/source/*.blend       editable Blender files
 
 Conventions (the Three.js code relies on these):
@@ -189,15 +190,25 @@ def build_pallet():
         parts.append(box((PW, 0.1, 0.022), (0, y, 0.133), wood))
     join(parts, "Pallet")
 
-    # one carton per pallet (size shared with CARTON in src/station.js)
+    # six cartons, 3 x 2 in one layer (size shared with CARTON in src/station.js).
+    # "Load" is an empty at deck height; each carton is its own node with its origin at its
+    # bottom centre, so the robot can take them one by one.
     base = 0.144
-    bw, bd, bh = 0.6, 0.45, 0.5
-    load = [
-        box((bw, bd, bh), (0, 0, base + bh / 2), card),
-        box((bw + 0.004, 0.06, bh + 0.004), (0, 0, base + bh / 2), tape),
-        box((0.06, bd + 0.004, bh + 0.004), (0, 0, base + bh / 2), tape),
-    ]
-    join(load, "Load", origin=(0, 0, base))
+    bw, bd, bh = 0.38, 0.48, 0.4
+    bpy.ops.object.empty_add(location=(0, 0, base))
+    load = bpy.context.active_object
+    load.name = "Load"
+    n = 1
+    for ix in (-1, 0, 1):
+        for iy in (-1, 1):
+            cx, cy = ix * (bw + 0.02), iy * (bd / 2 + 0.01)
+            c = join([
+                box((bw, bd, bh), (cx, cy, base + bh / 2), card),
+                box((bw + 0.004, 0.05, bh + 0.004), (cx, cy, base + bh / 2), tape),
+                box((0.05, bd + 0.004, bh + 0.004), (cx, cy, base + bh / 2), tape),
+            ], f"Carton{n}", origin=(cx, cy, base))
+            set_parent(c, load)
+            n += 1
     export("pallet")
 
 
@@ -298,18 +309,18 @@ R_SH, R_SA, R_L2, R_L3, R_TOOL = 1.0, 0.35, 1.2, 1.3, 0.30
 
 
 def build_robot():
-    """Industrial 6-axis arm with a claw gripper (two jaws that clamp the carton).
+    """Industrial 6-axis arm with a vacuum gripper.
 
     Node hierarchy (each origin sits on its joint axis):
         RobotBase > A1 (turns about vertical) > A2 (shoulder, X) > A3 (elbow, X)
-                  > A5 (wrist pitch, X) > A6 (flange, vertical) > GripLED, JawA, JawB (claw)
+                  > A5 (wrist pitch, X) > A6 (flange, vertical, vacuum gripper) > GripLED
     """
     reset()
     orange = mat("RobotOrange", (1.0, 0.2, 0.0), 0.15, 0.35)
     black = mat("RobotBlack", (0.02, 0.02, 0.022), 0.3, 0.5)
     grey = mat("RobotMotor", (0.35, 0.36, 0.38), 0.8, 0.35)
     teal = mat("BaseRing", (0.0, 0.5, 0.55), 0.2, 0.4, emit=0.5)
-    rubber = mat("GripPad", (0.01, 0.01, 0.01), 0.0, 0.8)
+    rubber = mat("SuctionCup", (0.01, 0.01, 0.01), 0.0, 0.8)
     led = mat("GripLED", (0.1, 1.0, 0.3), 0.0, 0.3, emit=1.0)
 
     sh, sa, l2, l3, tool = R_SH, R_SA, R_L2, R_L3, R_TOOL
@@ -357,25 +368,21 @@ def build_robot():
         box((0.20, 0.20, 0.12), (0, -sa - l3, wz - 0.08), orange),
     ], "A5", origin=p5)
 
-    # claw gripper: a cross beam on the flange, two jaws (each with two fingers) that slide
-    # along Blender Y (Three.js Z) and close on the carton's sides. Jaw origins sit on the A6 axis;
-    # src/station.js moves them to +/- the jaw opening.
+    # vacuum gripper: plate with four suction cups; the tool tip is the cups' contact face
     tip = wz - tool
     a6 = [
         cyl(0.075, 0.05, (0, -sa - l3, wz - 0.165), grey),
         cyl(0.045, 0.06, (0, -sa - l3, wz - 0.215), grey),
-        box((0.46, 0.20, 0.04), (0, -sa - l3, tip + 0.045), black),
-        box((0.06, 0.74, 0.05), (0, -sa - l3, tip + 0.04), grey),  # jaw rail
+        box((0.34, 0.30, 0.04), (0, -sa - l3, tip + 0.045), black),
+        box((0.06, 0.06, 0.03), (0.12, -sa - l3 + 0.1, tip + 0.08), grey),  # vacuum valve
+        cyl(0.012, 0.25, (0.12, -sa - l3 + 0.1, tip + 0.2), black),  # vacuum hose
     ]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            a6.append(cyl(0.012, 0.02, (sx * 0.11, -sa - l3 + sy * 0.09, tip + 0.03), grey))
+            a6.append(cyl(0.04, 0.02, (sx * 0.11, -sa - l3 + sy * 0.09, tip + 0.01), rubber))
     a6 = join(a6, "A6", origin=p5)
-    lamp = join([box((0.05, 0.05, 0.025), (0.19, -sa - l3 + 0.06, tip + 0.078), led)], "GripLED")
-    jaws = []
-    for name in ("JawA", "JawB"):
-        parts = [box((0.46, 0.05, 0.06), (0, -sa - l3, tip + 0.03), orange)]  # slider
-        for x in (-0.17, 0.17):
-            parts.append(box((0.06, 0.024, 0.24), (x, -sa - l3, tip - 0.09), black))  # finger
-            parts.append(box((0.07, 0.03, 0.03), (x, -sa - l3, tip - 0.2), rubber))  # finger pad
-        jaws.append(join(parts, name, origin=p5))
+    lamp = join([box((0.04, 0.04, 0.025), (-0.13, -sa - l3 + 0.11, tip + 0.078), led)], "GripLED")
 
     set_parent(a1, base)
     set_parent(a2, a1)
@@ -383,8 +390,6 @@ def build_robot():
     set_parent(a5, a3)
     set_parent(a6, a5)
     set_parent(lamp, a6)
-    for j in jaws:
-        set_parent(j, a6)
     export("robot_arm")
 
 
@@ -417,13 +422,19 @@ def build_conveyor():
 
 # --------------------------------------------------------------------------- CTU robot
 # Shared with src/ctu.js (CTU_DIM). Three.js front (+Z) = Blender -Y: the handler is at the front,
-# the storage shelves behind the mast.
-CTU_SHELVES = [0.42, 1.0, 1.58, 2.16, 2.74]  # shelf top heights
+# the six storage shelves are stacked behind the mast.
+CTU_SHELVES = [0.45, 0.95, 1.45, 1.95, 2.45, 2.95]  # shelf top heights
 CTU_TRAY = 0.75  # handler tray top when Lift is at 0 (= conveyor height)
+CTU_HANDLER_Y = -0.42  # handler centre (Blender Y)
+CTU_SHELF_Y = 0.38  # shelf centre (Blender Y)
 
 
 def build_ctu():
-    """Case-handling (CTU) mobile robot: takes cartons with its lifting handler, stores them on 5 shelves."""
+    """Case-handling (CTU) mobile robot with six carton places.
+
+    Nodes: CTU (chassis, mast, shelves) > Lift (handler, moves up/down) > Fork (telescopic arms
+    that pull a carton onto the handler or push it off, move along Blender Y / Three.js Z).
+    """
     reset()
     body = mat("CTUBody", (0.02, 0.07, 0.2), 0.3, 0.4)
     white = mat("CTUWhite", (0.8, 0.82, 0.85), 0.2, 0.4)
@@ -431,38 +442,108 @@ def build_ctu():
     tray_m = mat("CTUTray", (0.5, 0.52, 0.55), 0.8, 0.35)
     light = mat("CTULight", (0.0, 0.6, 1.0), 0.0, 0.3, emit=3.0)
     rubber = mat("CTUTyre", (0.015, 0.015, 0.015), 0.0, 0.9)
+    orange = mat("CTUAccent", (1.0, 0.3, 0.0), 0.1, 0.4)
+    screen = mat("CTUScreen", (0.05, 0.35, 0.6), 0.0, 0.2, emit=1.2)
+    red = mat("CTUStop", (0.8, 0.02, 0.02), 0.0, 0.4)
 
-    top = CTU_SHELVES[-1] + 0.6
+    top = CTU_SHELVES[-1] + 0.55
     parts = [
-        box((0.86, 1.62, 0.28), (0, 0, 0.2), body),
-        box((0.9, 0.06, 0.12), (0, -0.82, 0.14), dark),  # bumpers
-        box((0.9, 0.06, 0.12), (0, 0.82, 0.14), dark),
-        box((0.6, 0.02, 0.04), (0, -0.852, 0.26), light),  # light strips
-        box((0.6, 0.02, 0.04), (0, 0.852, 0.26), light),
+        box((0.84, 1.58, 0.26), (0, 0, 0.21), body),  # chassis
+        box((0.86, 1.6, 0.04), (0, 0, 0.36), white),  # top cover
+        box((0.9, 0.06, 0.14), (0, -0.82, 0.15), dark),  # bumpers
+        box((0.9, 0.06, 0.14), (0, 0.82, 0.15), dark),
+        box((0.6, 0.02, 0.04), (0, -0.852, 0.27), light),  # light strips
+        box((0.6, 0.02, 0.04), (0, 0.852, 0.27), light),
+        box((0.02, 1.2, 0.04), (-0.431, 0, 0.27), light),
+        box((0.02, 1.2, 0.04), (0.431, 0, 0.27), light),
+        box((0.86, 0.02, 0.06), (0, -0.81, 0.32), orange),  # accent stripes
+        box((0.86, 0.02, 0.06), (0, 0.81, 0.32), orange),
+        cyl(0.06, 0.06, (0, -0.84, 0.08), dark),  # front lidar
+        cyl(0.06, 0.06, (0, 0.84, 0.08), dark),  # rear lidar
     ]
     for sx in (-1, 1):
         for y in (-0.55, 0.55):
-            parts.append(cyl(0.07, 0.05, (sx * 0.4, y, 0.07), rubber, axis="X"))
-        parts.append(box((0.06, 0.08, top - 0.34), (sx * 0.43, -0.02, 0.34 + (top - 0.34) / 2), white))  # mast
-        parts.append(box((0.05, 0.05, top - 0.34), (sx * 0.4, 0.74, 0.34 + (top - 0.34) / 2), white))  # back posts
-        parts.append(box((0.02, 0.7, 0.025), (sx * 0.4, 0.37, top - 0.02), white))
+            parts.append(cyl(0.08, 0.05, (sx * 0.4, y, 0.08), rubber, axis="X"))
+        # mast (the handler runs on it) and rear posts carrying the shelves
+        parts.append(box((0.07, 0.1, top - 0.38), (sx * 0.43, -0.02, 0.38 + (top - 0.38) / 2), white))
+        parts.append(box((0.03, 0.04, top - 0.38), (sx * 0.395, -0.02, 0.38 + (top - 0.38) / 2), dark))  # guide rail
+        parts.append(box((0.05, 0.05, top - 0.38), (sx * 0.4, 0.76, 0.38 + (top - 0.38) / 2), white))
+        parts.append(box((0.02, 0.76, 0.025), (sx * 0.4, 0.37, top - 0.02), white))
         for h in CTU_SHELVES:
-            parts.append(box((0.02, 0.7, 0.06), (sx * 0.38, 0.38, h + 0.02), white))  # shelf side rails
-    parts.append(box((0.92, 0.1, 0.1), (0, -0.02, top), white))
-    parts.append(box((0.8, 0.05, 0.04), (0, 0.74, top - 0.02), white))
+            parts.append(box((0.02, 0.72, 0.07), (sx * 0.38, CTU_SHELF_Y, h + 0.025), white))  # shelf side guard
+    parts.append(box((0.94, 0.12, 0.1), (0, -0.02, top), white))
+    parts.append(box((0.8, 0.05, 0.04), (0, 0.76, top - 0.02), white))
     for h in CTU_SHELVES:
-        parts.append(box((0.74, 0.68, 0.02), (0, 0.38, h - 0.01), tray_m))
-    parts.append(cyl(0.05, 0.08, (0, 0.6, top + 0.08), light))  # beacon
+        parts.append(box((0.74, 0.7, 0.02), (0, CTU_SHELF_Y, h - 0.01), tray_m))
+        parts.append(box((0.74, 0.02, 0.05), (0, CTU_SHELF_Y + 0.35, h + 0.015), white))  # back stop
+    # drag chain for the handler cables
+    parts.append(box((0.08, 0.06, top - 0.5), (0.5, 0.1, 0.5 + (top - 0.5) / 2), dark))
+    # control panel at the back: touch screen + emergency stop
+    parts.append(box((0.3, 0.02, 0.2), (0, 0.85, 0.55), dark))
+    parts.append(box((0.27, 0.01, 0.17), (0, 0.861, 0.55), screen))
+    parts.append(cyl(0.035, 0.03, (0.25, 0.85, 0.55), red, axis="Y"))
+    parts.append(cyl(0.05, 0.08, (0, 0.6, top + 0.09), light))  # beacon
     ctu = join(parts, "CTU")
 
     y0 = CTU_TRAY
-    lift = [box((0.7, 0.68, 0.025), (0, -0.42, y0 - 0.0125), tray_m)]
+    hy = CTU_HANDLER_Y
+    lift = [box((0.66, 0.68, 0.025), (0, hy, y0 - 0.0125), tray_m)]
     for sx in (-1, 1):
-        lift.append(box((0.03, 0.68, 0.1), (sx * 0.36, -0.42, y0 + 0.04), dark))  # tray side rails
-        lift.append(box((0.06, 0.22, 0.3), (sx * 0.39, -0.12, y0 + 0.05), white))  # carriage brackets
+        lift.append(box((0.04, 0.72, 0.08), (sx * 0.355, hy, y0 + 0.02), dark))  # fork guide channels
+        lift.append(box((0.06, 0.24, 0.32), (sx * 0.39, -0.1, y0 + 0.06), white))  # carriage brackets
+    lift.append(box((0.74, 0.04, 0.06), (0, -0.1, y0 - 0.04), white))
     lift = join(lift, "Lift")
+
+    fork = []
+    for sx in (-1, 1):
+        fork.append(box((0.025, 0.62, 0.06), (sx * 0.325, hy, y0 + 0.06), orange))  # telescopic arm
+        for y in (hy - 0.29, hy + 0.29):
+            fork.append(box((0.07, 0.02, 0.05), (sx * 0.29, y, y0 + 0.07), dark))  # finger flaps
+    fork = join(fork, "Fork")
     set_parent(lift, ctu)
+    set_parent(fork, lift)
     export("ctu")
+
+
+# --------------------------------------------------------------------------- AMR with carton rack
+# Shared with src/amr.js (AMR_DIM): rack levels and the two slot positions along the AMR's length.
+AMR_LEVELS = [0.45, 0.95, 1.45]
+AMR_SLOT_Y = 0.27
+
+
+def build_amr():
+    """Autonomous mobile robot carrying a 3-level rack, two cartons deep per level (6 places).
+    Three.js front (+Z) = Blender -Y."""
+    reset()
+    base = mat("AMRBase", (0.06, 0.065, 0.07), 0.4, 0.45)
+    yellow = mat("AMRYellow", (1.0, 0.6, 0.0), 0.1, 0.4)
+    alu = mat("AMRRack", (0.6, 0.62, 0.65), 0.85, 0.35)
+    deck = mat("AMRDeck", (0.25, 0.27, 0.3), 0.6, 0.4)
+    light = mat("AMRLight", (0.1, 1.0, 0.4), 0.0, 0.3, emit=3.0)
+    rubber = mat("AMRTyre", (0.015, 0.015, 0.015), 0.0, 0.9)
+    dark = mat("AMRDark", (0.02, 0.02, 0.025), 0.4, 0.5)
+
+    L, W = 1.15, 0.72
+    parts = [
+        box((W, L, 0.26), (0, 0, 0.17), base),
+        box((W + 0.02, L + 0.02, 0.03), (0, 0, 0.315), yellow),
+        box((W - 0.1, 0.02, 0.03), (0, -L / 2 - 0.005, 0.2), light),
+        box((W - 0.1, 0.02, 0.03), (0, L / 2 + 0.005, 0.2), light),
+        cyl(0.055, 0.05, (0, -L / 2 + 0.06, 0.36), dark),  # lidar
+    ]
+    for sx in (-1, 1):
+        for y in (-0.42, 0.42):
+            parts.append(cyl(0.06, 0.04, (sx * 0.33, y, 0.06), rubber, axis="X"))
+        for y in (-L / 2 + 0.03, L / 2 - 0.03):
+            parts.append(box((0.04, 0.04, AMR_LEVELS[-1] + 0.25 - 0.33), (sx * (W / 2 - 0.02), y, 0.33 + (AMR_LEVELS[-1] + 0.25 - 0.33) / 2), alu))
+        for h in AMR_LEVELS:
+            parts.append(box((0.02, L - 0.04, 0.06), (sx * (W / 2 - 0.02), 0, h + 0.025), alu))  # side guards
+    for h in AMR_LEVELS:
+        parts.append(box((W - 0.04, L - 0.04, 0.02), (0, 0, h - 0.01), deck))
+        parts.append(box((W - 0.04, 0.02, 0.05), (0, -L / 2 + 0.02, h + 0.02), alu))  # front stop
+    parts.append(box((W, L, 0.03), (0, 0, AMR_LEVELS[-1] + 0.25), alu))  # top frame
+    join(parts, "AMR")
+    export("amr")
 
 
 if __name__ == "__main__":
@@ -472,4 +553,5 @@ if __name__ == "__main__":
     build_robot()
     build_conveyor()
     build_ctu()
+    build_amr()
     print("[models] done ->", OUT)

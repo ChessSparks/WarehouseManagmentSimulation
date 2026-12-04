@@ -109,7 +109,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     if (s.reserved) return '<span class="badge res">RESERVED</span>';
     if (s.kind === 'empties') return `<span class="badge empty">${s.stack.length}/${s.capacity} empty pallets</span>`;
     if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
-    if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · 1 carton</span>`;
+    if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · ${s.boxesLeft} cartons</span>`;
     if (s.pallet) return `<span class="badge full">${esc(s.sku)}</span>`;
     return '<span class="badge empty">EMPTY</span>';
   }
@@ -223,18 +223,24 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     toggle('btn-ctu-hold', line.ctu.hold);
     ui.log(`CTU ${line.ctu.hold ? 'on hold: cartons back up on the conveyor' : 'released'}`);
   };
-  let lineView = 0; // alternates: robots, conveyor end + CTU
-  $('btn-station-view').onclick = () => {
-    if (lineView++ % 2 === 0) {
+  let lineView = 0; // cycles: robot, conveyor end + CTU, CTU → AMR handover at the production door
+  ui.lineView = (i) => {
+    const v = i % 3;
+    if (v === 0) {
       const c = line.cells[0].robot.root.position;
       const target = new THREE.Vector3(c.x - 0.8, 0.8, c.z + 2);
       flyTo(target.clone().add(new THREE.Vector3(8.5, 6, -7)), target);
-    } else {
+    } else if (v === 1) {
       const p = line.ctu.park;
-      const target = new THREE.Vector3(p.x + 1.5, 1.0, p.z - 0.5);
+      const target = new THREE.Vector3(p.x - 0.3, 1.2, p.z - 0.5);
       flyTo(target.clone().add(new THREE.Vector3(6.5, 4, -5.5)), target);
+    } else {
+      const p = line.amr.spot;
+      const target = new THREE.Vector3(p.x + 0.6, 1.3, p.z);
+      flyTo(target.clone().add(new THREE.Vector3(7.5, 4.5, 4.5)), target);
     }
   };
+  $('btn-station-view').onclick = () => ui.lineView(lineView++);
   $('tasks').addEventListener('click', (e) => {
     const id = Number(e.target.dataset?.cancel);
     if (id) dispatcher.cancel(id);
@@ -332,7 +338,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           <span>Conveyor</span><span>${line.boxes.length} cartons · ${line.running ? 'moving' : 'stopped'}
             <div class="bar"><i style="width:${Math.round(fill * 100)}%"></i></div></span>
           <span>CTU</span><span>${ctuHere ? '<span class="badge full">AT CONVEYOR END</span>' : '<span class="badge res">AWAY</span>'}
-            <br>${esc(ctu.state)}<br>shelves ${ctu.stored}/${ctu.shelves.length} · ${ctu.delivered} delivered</span>
+            <br>${esc(ctu.state)}<br>places ${ctu.stored}/${ctu.shelves.length} filled</span>
+          <span>AMR</span><span>${line.amr.present ? '<span class="badge full">AT HANDOVER</span>' : '<span class="badge res">AWAY</span>'}
+            <br>${esc(line.amr.state)}<br>${line.amr.delivered} cartons to production · ${line.amr.trips} trips</span>
           <span>Empties</span><span>${e ? statusBadge(e) : '—'}</span>
           <span>Total</span><span>${line.picked} cartons depalletized</span>
         </div>`;
@@ -354,7 +362,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const q = new URLSearchParams(location.search);
     if (q.has('auto')) $('btn-auto').click();
     if (q.has('station') && line) setTimeout(() => $('btn-station-view').click());
-    if (q.has('ctu') && line) setTimeout(() => ($('btn-station-view').click(), fly && (fly.k = 1), $('btn-station-view').click()));
+    const view = { ctu: 1, amr: 2 }[q.get('view')];
+    if (view && line) setTimeout(() => ((lineView = view + 1), ui.lineView(view)));
     const focus = layout.slotByLabel.get((q.get('focus') || '').toUpperCase());
     if (focus) setTimeout(() => (select(focus), focusSlot(focus, true)));
     if (q.has('speed')) {

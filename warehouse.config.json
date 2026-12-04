@@ -17,7 +17,8 @@
     "jointSpeed": 1.4,
     "linearSpeed": 0.7,
     "gripTime": 0.35,
-    "ctu": { "speed": 1.2, "turnSpeed": 1.6, "liftSpeed": 0.9, "transferTime": 0.9, "unloadTime": 4 }
+    "ctu": { "speed": 1.2, "turnSpeed": 1.6, "liftSpeed": 0.9, "forkSpeed": 0.9 },
+    "amr": { "speed": 1.0, "awayTime": 30, "doorTime": 2.5 }
   },
   "forklift": {
     "speed": 3.0,

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CTURobot } from './ctu.js';
+import { AMRRobot } from './amr.js';
 
 /**
  * Robot arm geometry in the arm's local frame (Three.js axes, +Z = front).
@@ -7,11 +8,12 @@ import { CTURobot } from './ctu.js';
  */
 export const ROBOT = { shoulderH: 1.0, shoulderA: 0.35, L2: 1.2, L3: 1.3, tool: 0.3 };
 
-/** The single carton on every pallet (blender build_pallet: node "Load", origin at its bottom). */
-const CARTON = { len: 0.6, width: 0.45, h: 0.5 };
-/** Claw jaw positions (distance of each jaw from the tool axis, along the tool's local Z). */
-const JAW_OPEN = 0.31;
-const JAW_CLOSED = CARTON.width / 2 + 0.012;
+/**
+ * A carton (blender build_pallet: six per pallet, nodes Carton1..6 under "Load", origin at the
+ * bottom centre). len = its long side (pallet/carton local Z), h = height before the pallet's
+ * random height scale.
+ */
+const CARTON = { len: 0.48, h: 0.4 };
 const GAP = 0.05; // minimum gap between cartons on the conveyor
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -26,14 +28,13 @@ const ease = (t) => t * t * (3 - 2 * t);
 const JOINTS = ['q1', 'q2', 'q3', 'q5', 'q6'];
 
 /**
- * Six-axis arm (A4 is held at 0) whose claw gripper always points straight down.
+ * Six-axis arm (A4 is held at 0) whose vacuum gripper always points straight down.
  * Analytic IK: A1 aims at the target, A2/A3 form a two-link arm to the wrist,
  * A5 keeps the tool vertical, A6 turns the tool to the carton's heading.
  *
  * Driven by a queue of actions, like the forklift:
  *   { type: 'joint', to, yaw }  joint-space move to a tool-tip position (world) and tool heading
  *   { type: 'line', to }        straight-line tool move (approach / lift / retract)
- *   { type: 'grip', close }     close / open the claw jaws
  *   { type: 'wait', t }         pause
  *   { type: 'call', fn }        run a callback
  */
@@ -61,8 +62,6 @@ export class RobotArm {
       }
     });
     this.setLed(false);
-    this.jaws = ['JawA', 'JawB'].map((n) => model.getObjectByName(n)).filter(Boolean);
-    this.setJaw(JAW_OPEN);
     this.q = { q1: 0, q2: 0, q3: 0, q5: 0, q6: 0 };
     this.queue = [];
     this.current = null;
@@ -82,13 +81,6 @@ export class RobotArm {
   setLed(on) {
     if (!this.ledMat) return;
     this.ledMat.emissiveIntensity = on ? 4 : 0.05;
-  }
-
-  /** Open the jaws to `w` (distance of each jaw from the tool axis). */
-  setJaw(w) {
-    this.jaw = w;
-    if (this.jaws[0]) this.jaws[0].position.z = w;
-    if (this.jaws[1]) this.jaws[1].position.z = -w;
   }
 
   apply(q) {
@@ -193,13 +185,6 @@ export class RobotArm {
         if (q) this.apply(q);
         return a.t >= a.dur;
       }
-      case 'grip': {
-        const target = a.close ? JAW_CLOSED : JAW_OPEN;
-        const max = ((JAW_OPEN - JAW_CLOSED) / o.gripTime) * dt;
-        const d = target - this.jaw;
-        this.setJaw(Math.abs(d) <= max ? target : this.jaw + Math.sign(d) * max);
-        return Math.abs(d) <= max;
-      }
       case 'wait':
         a.t -= dt;
         return a.t <= 0;
@@ -214,10 +199,11 @@ export class RobotArm {
 
 /**
  * Depalletizing station along the front wall:
- *   the forklift sets a pallet (one carton) down on the robot's pallet position, the robot
- *   arm takes the carton with its claw and puts it on the conveyor, and a CTU robot at the
- *   conveyor end takes the cartons away. The empty pallet is then taken by the forklift to
- *   the empty-pallet area (see Dispatcher).
+ *   the forklift sets a pallet with six cartons down on the robot's pallet position, the robot
+ *   arm takes them one by one with its vacuum gripper and puts them on the conveyor, and a
+ *   CTU robot at the conveyor end collects them (six places) and hands them over to an AMR
+ *   that drives them to the production hall. The empty pallet is taken by the forklift to the
+ *   empty-pallet area (see Dispatcher).
  *
  * Before every pick cycle the robot checks, in this order:
  *   1. is its spot on the conveyor free?
@@ -284,7 +270,9 @@ export class DepalletizingLine {
       return cell;
     });
 
-    this.ctu = new CTURobot(models.ctu, cfg.ctu, info.ctu);
+    this.amr = new AMRRobot(models.amr, cfg.amr, info.amr, layout.productionDoor);
+    this.group.add(this.amr.root);
+    this.ctu = new CTURobot(models.ctu, cfg.ctu, info.ctu, this.amr);
     this.group.add(this.ctu.root);
 
     this.slots = this.cells.flatMap((c) => c.slots);
@@ -301,10 +289,14 @@ export class DepalletizingLine {
 
   // ------------------------------------------------------------------ pallet positions (called by the dispatcher)
   palletArrived(slot, quiet = false) {
-    const load = slot.pallet?.getObjectByName('Load');
-    slot.boxesLeft = load && load.visible ? 1 : 0;
+    slot.boxesLeft = this._cartons(slot).length;
     if (!slot.boxesLeft) slot.sku = 'EMPTY';
     if (!quiet) this.log(`${slot.label}: pallet ${slot.sku} in position for robot ${slot.cell.name}`);
+  }
+
+  /** Cartons still on the pallet at `slot`. */
+  _cartons(slot) {
+    return slot.pallet?.getObjectByName('Load')?.children.slice() ?? [];
   }
 
   palletRemoved(slot) {
@@ -335,11 +327,14 @@ export class DepalletizingLine {
       b.mesh.position.z = b.s;
       prev = b;
     }
-    // hand-over to the CTU at the end
+    // hand-over to the CTU at the end: the carton stays on the belt (blocking the next one)
+    // until the CTU's fork has hooked it
     const front = this.boxes[0];
-    if (front && front.s >= this.sEnd - 1e-4 && this.ctu.ready) {
-      this.boxes.shift();
-      this.ctu.take(front.mesh);
+    if (front && !front.leaving && front.s >= this.sEnd - 1e-4 && this.ctu.ready) {
+      front.leaving = true;
+      this.ctu.take(front.mesh, this.conv.localToWorld(new THREE.Vector3(0, this.H, front.s)), () => {
+        this.boxes.splice(this.boxes.indexOf(front), 1);
+      });
     }
   }
 
@@ -351,6 +346,7 @@ export class DepalletizingLine {
     }
     this._conveyor(dt);
     this.ctu.update(dt);
+    this.amr.update(dt);
   }
 
   _idle(cell, reason) {
@@ -369,18 +365,20 @@ export class DepalletizingLine {
     if (!slot) return this._idle(cell, 'Waiting for a pallet');
 
     const p = slot.pallet;
-    const box = p.getObjectByName('Load');
     p.updateMatrixWorld(true);
-    const h = CARTON.h * box.scale.y;
-    const top = box.localToWorld(new THREE.Vector3(0, CARTON.h, 0)); // local units are pre-scale
-    const tallest = Math.max(...cell.slots.map((s) => {
-      const l = s.pallet?.getObjectByName('Load');
-      return l ? l.localToWorld(new THREE.Vector3(0, CARTON.h, 0)).y : 0;
-    }));
+    // carton tops (carton local units are before the pallet's height scale)
+    const topOf = (c) => c.localToWorld(new THREE.Vector3(0, CARTON.h, 0));
+    const left = cell.slots.flatMap((s) => this._cartons(s));
+    const tallest = Math.max(...left.map((c) => topOf(c).y));
+    // next carton: the one closest to the robot
+    const rp = cell.robot.root.position;
+    const box = this._cartons(slot).sort((a, b) => topOf(a).distanceTo(rp) - topOf(b).distanceTo(rp))[0];
+    const top = topOf(box);
+    const h = CARTON.h * box.getWorldScale(new THREE.Vector3()).y;
     const safe = Math.max(tallest, this.H) + h + 0.25; // tool height that clears everything while carrying
     const place = this.conv.localToWorld(new THREE.Vector3(0, this.H + h, cell.sPlace));
     const pickYaw = p.rotation.y;
-    const placeYaw = this.conv.rotation.y + Math.PI / 2; // long side along the belt
+    const placeYaw = this.conv.rotation.y; // long side along the belt
     const cur = cell.robot.tip();
 
     cell.reservation = cell.sPlace;
@@ -390,14 +388,14 @@ export class DepalletizingLine {
       { type: 'joint', to: top.clone().setY(safe), yaw: pickYaw, status: `Moving to ${slot.label}` },
       { type: 'line', to: top.clone().setY(top.y + 0.1), status: 'Descending to carton' },
       { type: 'line', to: top, slow: true, status: 'Descending to carton' },
-      { type: 'grip', close: true, status: 'Closing claw on carton' },
       { type: 'call', fn: () => this._grip(cell, slot, box) },
+      { type: 'wait', t: this.cfg.gripTime, status: 'Vacuum on' },
       { type: 'line', to: top.clone().setY(safe), status: 'Lifting carton' },
       { type: 'joint', to: place.clone().setY(safe), yaw: placeYaw, status: 'Moving carton to conveyor' },
       { type: 'line', to: place.clone().setY(place.y + 0.1), status: 'Placing on conveyor' },
       { type: 'line', to: place, slow: true, status: 'Placing on conveyor' },
       { type: 'call', fn: () => this._release(cell, box) },
-      { type: 'grip', close: false, status: 'Opening claw' },
+      { type: 'wait', t: 0.2, status: 'Vacuum off' },
       { type: 'line', to: place.clone().setY(place.y + 0.3), status: 'Retracting' },
     ]);
   }
@@ -405,14 +403,17 @@ export class DepalletizingLine {
   _grip(cell, slot, box) {
     cell.robot.A6.attach(box);
     cell.robot.setLed(true);
-    slot.boxesLeft = 0;
-    slot.sku = 'EMPTY';
+    slot.boxesLeft = this._cartons(slot).length;
+    if (!slot.boxesLeft) {
+      slot.sku = 'EMPTY';
+      this.log(`${slot.label}: last carton picked, pallet empty`);
+    }
   }
 
   _release(cell, box) {
     this.conv.attach(box);
     box.position.set(0, this.H, cell.sPlace);
-    box.rotation.set(0, Math.PI / 2, 0);
+    box.rotation.set(0, 0, 0);
     const item = { mesh: box, s: cell.sPlace, len: CARTON.len };
     const i = this.boxes.findIndex((b) => b.s < item.s);
     this.boxes.splice(i < 0 ? this.boxes.length : i, 0, item);

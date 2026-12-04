@@ -37,7 +37,7 @@ export class Dispatcher {
       if (from === to) return 'Source and destination are the same';
       if (to.kind === 'empties' && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
       if (to.kind === 'empties' && to.stack.length >= to.capacity) return `${to.label} is full`;
-      if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has its carton: the robot takes it first`;
+      if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has ${from.boxesLeft} cartons: the robot empties it first`;
       from.reserved = to.reserved = true;
       task.text = `Move ${from.label} → ${to.label}`;
     } else if (task.type === 'goto') {

@@ -2,43 +2,54 @@ import * as THREE from 'three';
 
 /**
  * CTU geometry in its local frame (Three.js axes, +Z = front / handler side).
- * Must match CTU_SHELVES, CTU_TRAY and the handler/shelf positions in blender/build_models.py.
+ * Must match CTU_SHELVES, CTU_TRAY, CTU_HANDLER_Y and CTU_SHELF_Y in blender/build_models.py.
  */
-export const CTU_DIM = { shelves: [0.42, 1.0, 1.58, 2.16, 2.74], trayY: 0.75, handlerZ: 0.42, shelfZ: -0.38 };
+export const CTU_DIM = { shelves: [0.45, 0.95, 1.45, 1.95, 2.45, 2.95], trayY: 0.75, handlerZ: 0.42, shelfZ: -0.38 };
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-const ease = (t) => t * t * (3 - 2 * t);
 
 /**
- * Case-handling mobile robot at the end of the conveyor. It takes a carton onto its
- * handler, lifts it to a free shelf and slides it in. When all shelves are full it
- * drives to the outbound point, unloads and comes back.
+ * Case-handling mobile robot (CTU) at the end of the conveyor, with six carton places.
  *
- * Actions: drive (polyline) | turn | lift | slide (move a carton) | wait | call
+ * At the conveyor end its telescopic fork reaches out, pulls the front carton onto the
+ * handler, the handler lifts to a free shelf and the fork pushes the carton in.
+ * With all six places full it drives to the handover point in front of the production-hall
+ * door, waits for the AMR, moves the cartons one by one onto the AMR's rack, sends the AMR
+ * off and returns to the conveyor.
+ *
+ * Actions: drive (polyline) | turn | lift | fork | until (predicate) | wait | call
  */
 export class CTURobot {
-  constructor(model, opts, { park, yaw, route }) {
+  constructor(model, opts, { park, yaw, handover, handoverYaw }, amr) {
     this.opts = opts;
+    this.amr = amr;
     this.root = new THREE.Group();
     this.root.name = 'CTU';
     this.root.add(model);
-    this.lift = model.getObjectByName('Lift');
-    if (!this.lift) throw new Error('ctu.glb has no node "Lift" (run npm run models)');
+    const get = (n) => {
+      const o = model.getObjectByName(n);
+      if (!o) throw new Error(`ctu.glb has no node "${n}" (run npm run models)`);
+      return o;
+    };
+    this.lift = get('Lift');
+    this.fork = get('Fork');
     this.liftBase = this.lift.position.y;
+    this.forkBase = this.fork.position.z;
     this.park = park.clone();
     this.parkYaw = yaw;
-    this.route = route.map((p) => p.clone()); // waypoints from the park position to the outbound point
+    this.handover = handover.clone();
+    this.handoverYaw = handoverYaw;
     this.root.position.copy(park);
     this.root.rotation.y = yaw;
+    this.root.updateMatrixWorld(true);
 
     this.shelves = CTU_DIM.shelves.map(() => null);
     this.queue = [];
     this.current = null;
     this.state = 'Ready at conveyor end';
     this.atPark = true;
-    this.delivered = 0;
-    this.trips = 0;
-    this.hold = false; // UI: keep the CTU away from the conveyor
+    this.handedOver = 0;
+    this.hold = false; // UI: keep the CTU from taking cartons
   }
 
   get busy() {
@@ -52,46 +63,71 @@ export class CTURobot {
     return !this.busy && this.atPark && !this.hold && this.stored < this.shelves.length;
   }
 
-  /** Take `box` (a carton at the conveyor end) and store it on the lowest free shelf. */
-  take(box) {
-    const k = this.shelves.findIndex((s) => !s);
-    this.shelves[k] = box;
-    const { trayY, handlerZ, shelfZ } = CTU_DIM;
-    this.enqueue([
-      {
-        type: 'call', fn: () => {
-          this.lift.attach(box);
-          box.rotation.set(0, Math.PI / 2, 0);
-        },
-      },
-      { type: 'slide', box, to: new THREE.Vector3(0, trayY, handlerZ), status: 'Taking carton from conveyor' },
-      { type: 'lift', h: CTU_DIM.shelves[k] - trayY, status: `Lifting carton to shelf ${k + 1}` },
-      { type: 'slide', box, to: new THREE.Vector3(0, trayY, shelfZ), status: `Storing on shelf ${k + 1}` },
-      { type: 'call', fn: () => this.root.attach(box) },
-      { type: 'lift', h: 0, status: 'Lowering handler' },
-    ]);
-    if (this.stored === this.shelves.length) this.depart();
+  /** Fork extension (local Z, from the handler centre) that reaches a world point in front. */
+  reachTo(world) {
+    return this.root.worldToLocal(world.clone()).z - CTU_DIM.handlerZ;
   }
 
-  /** Drive to the outbound point, unload, come back. */
-  depart() {
-    const r = this.route;
-    this.atPark = false;
+  /**
+   * Pull `box` (front carton at the conveyor end, bottom centre at `centre`) onto the handler
+   * and store it on the lowest free shelf. onHooked runs when the fork has hold of it.
+   */
+  take(box, centre, onHooked = () => {}) {
+    const k = this.shelves.findIndex((s) => !s);
+    this.shelves[k] = box;
+    const { trayY, shelfZ, handlerZ } = CTU_DIM;
     this.enqueue([
-      { type: 'drive', points: r, status: `Full (${this.shelves.length} cartons): driving to outbound` },
-      { type: 'wait', t: this.opts.unloadTime, status: 'Unloading at outbound' },
+      { type: 'fork', z: this.reachTo(centre), status: 'Reaching for carton' },
+      { type: 'call', fn: () => (this.fork.attach(box), onHooked()) },
+      { type: 'fork', z: 0, status: 'Pulling carton onto handler' },
+      { type: 'lift', h: CTU_DIM.shelves[k] - trayY, status: `Lifting carton to place ${k + 1}` },
+      { type: 'fork', z: shelfZ - handlerZ, status: `Storing carton in place ${k + 1}` },
       {
         type: 'call', fn: () => {
-          for (const b of this.shelves) b?.removeFromParent();
-          this.delivered += this.stored;
-          this.trips++;
-          this.shelves = this.shelves.map(() => null);
+          this.root.attach(box);
+          box.position.set(0, CTU_DIM.shelves[k], shelfZ);
+          box.rotation.set(0, 0, 0);
         },
       },
-      { type: 'drive', points: [...r.slice(0, -1).reverse(), this.park], status: 'Returning to conveyor end' },
+      { type: 'fork', z: 0 },
+      { type: 'lift', h: 0, status: 'Lowering handler' },
+    ]);
+    if (this.stored === this.shelves.length) this._deliver();
+  }
+
+  /** Drive to the handover point, unload all cartons onto the AMR, return. */
+  _deliver() {
+    const { trayY, shelfZ, handlerZ } = CTU_DIM;
+    const amr = this.amr;
+    this.atPark = false;
+    const steps = [
+      { type: 'drive', points: [this.handover], status: `Full (${this.shelves.length} cartons): driving to AMR handover` },
+      { type: 'turn', yaw: this.handoverYaw, status: 'Docking at handover' },
+      { type: 'until', test: () => amr.present, status: 'Waiting for the AMR' },
+    ];
+    // top shelf first; AMR fills bottom level first, far slot before near slot
+    for (let n = 0; n < this.shelves.length; n++) {
+      const k = this.shelves.length - 1 - n;
+      steps.push(
+        { type: 'lift', h: CTU_DIM.shelves[k] - trayY, status: `Unloading place ${k + 1}` },
+        { type: 'fork', z: shelfZ - handlerZ, status: `Pulling carton from place ${k + 1}` },
+        { type: 'call', fn: (c) => (c.carry = this.shelves[k], this.fork.attach(c.carry), (this.shelves[k] = null)) },
+        { type: 'fork', z: 0 },
+        { type: 'call', fn: (c) => (c.slot = amr.freeSlot()) },
+        { type: 'lift', h: () => amr.slotLevel(this.ctx.slot) - trayY, status: 'Lifting to AMR rack' },
+        { type: 'fork', z: () => this.reachTo(amr.slotWorld(this.ctx.slot)), status: 'Placing carton on AMR' },
+        { type: 'call', fn: (c) => (amr.put(c.carry, c.slot), this.handedOver++) },
+        { type: 'fork', z: 0 },
+      );
+    }
+    steps.push(
+      { type: 'lift', h: 0, status: 'Lowering handler' },
+      { type: 'call', fn: () => amr.depart() },
+      { type: 'drive', points: [this.park], status: 'Returning to conveyor end' },
       { type: 'turn', yaw: this.parkYaw, status: 'Docking at conveyor end' },
       { type: 'call', fn: () => (this.atPark = true) },
-    ]);
+    );
+    this.enqueue(steps);
   }
 
   enqueue(actions) {
@@ -99,6 +135,7 @@ export class CTURobot {
   }
 
   update(dt) {
+    this.ctx ??= {};
     for (let guard = 0; guard < 8; guard++) {
       if (!this.current) {
         this.current = this.queue.shift() || null;
@@ -116,22 +153,22 @@ export class CTURobot {
 
   _step(a, dt) {
     const o = this.opts;
+    const val = (v) => (typeof v === 'function' ? v() : v);
     switch (a.type) {
-      case 'slide': {
-        if (!a.from) {
-          a.from = a.box.position.clone();
-          a.t = 0;
-        }
-        a.t += dt;
-        const k = ease(Math.min(1, a.t / o.transferTime));
-        a.box.position.lerpVectors(a.from, a.to, k);
-        return a.t >= o.transferTime;
+      case 'fork': {
+        a.target ??= val(a.z);
+        const z = this.fork.position.z - this.forkBase;
+        const d = a.target - z;
+        const max = o.forkSpeed * dt;
+        this.fork.position.z = this.forkBase + (Math.abs(d) <= max ? a.target : z + Math.sign(d) * max);
+        return Math.abs(d) <= max;
       }
       case 'lift': {
+        a.target ??= val(a.h);
         const y = this.lift.position.y - this.liftBase;
-        const d = a.h - y;
+        const d = a.target - y;
         const max = o.liftSpeed * dt;
-        this.lift.position.y = this.liftBase + (Math.abs(d) <= max ? a.h : y + Math.sign(d) * max);
+        this.lift.position.y = this.liftBase + (Math.abs(d) <= max ? a.target : y + Math.sign(d) * max);
         return Math.abs(d) <= max;
       }
       case 'turn':
@@ -153,11 +190,13 @@ export class CTURobot {
         pos.z += (dz / dist) * step;
         return false;
       }
+      case 'until':
+        return a.test();
       case 'wait':
         a.t -= dt;
         return a.t <= 0;
       case 'call':
-        a.fn(this);
+        a.fn(this.ctx);
         return true;
       default:
         return true;
@@ -169,6 +208,7 @@ export class CTURobot {
     const max = this.opts.turnSpeed * dt;
     if (Math.abs(diff) <= max) {
       this.root.rotation.y = target;
+      this.root.updateMatrixWorld(true);
       return true;
     }
     this.root.rotation.y = wrap(this.root.rotation.y + Math.sign(diff) * max);

@@ -45,10 +45,10 @@ async function main() {
       });
       return g.scene;
     });
-  let rack, pallet, forkliftModel, robot, conveyor, ctu;
+  let rack, pallet, forkliftModel, robot, conveyor, ctu, amr;
   try {
-    [rack, pallet, forkliftModel, robot, conveyor, ctu] = await Promise.all(
-      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu'].map(load),
+    [rack, pallet, forkliftModel, robot, conveyor, ctu, amr] = await Promise.all(
+      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu', 'amr'].map(load),
     );
   } catch (e) {
     document.getElementById('loading').innerHTML =
@@ -81,7 +81,7 @@ async function main() {
   let ui = null;
   const log = (msg) => ui?.log(msg);
   const line = layout.station
-    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu }, cfg: cfg.station, onLog: log })
+    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu, amr }, cfg: cfg.station, onLog: log })
     : null;
 
   ui = setupUI({ scene, camera, renderer, controls, layout, forklift, line, cfg });
