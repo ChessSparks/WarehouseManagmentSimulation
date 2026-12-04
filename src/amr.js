@@ -196,7 +196,8 @@ export class AMRRobot {
 
   /** Pick an empty rack in production and queue taking it to the CTU; false = none empty yet. */
   _planFetch() {
-    const from = this._nearest(this.prodSlots.filter((s) => s.rack && !s.rack.load && !s.rack.claims && !s.reserved));
+    // empty, and no operator still fetching from it or loading a trolley next to it
+    const from = this._nearest(this.prodSlots.filter((s) => s.rack && !s.rack.load && !s.rack.claims && !s.rack.visits && !s.reserved));
     if (!from) return false;
     from.reserved = true;
     const rack = from.rack;

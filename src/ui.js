@@ -326,8 +326,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const racks = P.slots.filter((s) => s.rack);
     const full = racks.filter((s) => s.rack.load).length;
     const used = line.operators.reduce((n, o) => n + o.used, 0);
+    const shipped = line.prodBelt.shipped;
     const ops = line.operators.map((o) => `${o.name}: ${esc(o.state)}`).join('<br>');
-    return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons used`;
+    return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons commissioned (bubble-wrapped) · ${shipped} sent on by conveyor`;
   }
 
   ui.update = (dt) => {

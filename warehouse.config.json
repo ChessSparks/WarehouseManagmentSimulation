@@ -22,7 +22,6 @@
   },
   "production": {
     "width": 16,
-    "depth": 16.25,
     "racks": 4,
     "workTime": 12,
     "walkSpeed": 1.1

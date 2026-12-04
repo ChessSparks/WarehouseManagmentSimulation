@@ -13,6 +13,7 @@ Outputs:
     public/models/ctu.glb        CTU robot: chassis + 6 shelves ("CTU") > handler ("Lift") > telescopic fork ("Fork")
     public/models/amr.glb        AMR that lifts carton racks ("AMR" > "LiftTop")
     public/models/cart_rack.glb  mobile carton rack, 3 levels x 2 cartons (6 places)
+    public/models/trolley.glb    blue two-shelf hand trolley of the production operators
     blender/source/*.blend       editable Blender files
 
 Conventions (the Three.js code relies on these):
@@ -684,6 +685,53 @@ def build_cart_rack():
     export("cart_rack")
 
 
+# --------------------------------------------------------------------------- hand trolley (kolica)
+# Shared with src/operator.js (TROLLEY_SLOTS).
+TROLLEY_SHELVES = [0.24, 0.84]  # shelf tops
+TROLLEY_L, TROLLEY_W = 1.0, 0.55
+
+
+def build_trolley():
+    """Blue two-shelf hand trolley, as in kolicakolica.jpeg. Origin on the floor at its centre;
+    the push handle is at Blender +Y (Three.js -Z, toward the operator)."""
+    reset()
+    blue = mat("TrolleyBlue", (0.02, 0.17, 0.75), 0.35, 0.35)
+    rubber = mat("TrolleyTyre", (0.02, 0.02, 0.02), 0.0, 0.85)
+    steel = mat("TrolleySteel", (0.7, 0.71, 0.73), 0.9, 0.25)
+    L, W = TROLLEY_L, TROLLEY_W
+    parts = []
+    for top in TROLLEY_SHELVES:
+        z = top - 0.0125
+        parts.append(rbox((W, L, 0.025), (0, 0, z), blue, 0.008))
+        for sx in (-1, 1):  # raised lips
+            parts.append(box((0.012, L, 0.035), (sx * (W / 2 - 0.006), 0, top + 0.0175), blue))
+        for sy in (-1, 1):
+            parts.append(box((W, 0.012, 0.035), (0, sy * (L / 2 - 0.006), top + 0.0175), blue))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(cyl(0.014, 0.72, (sx * (W / 2 - 0.02), sy * (L / 2 - 0.02), 0.48), blue, verts=12))
+    # push handle: two bent tubes and a grip at the +Y end, a lower one at the -Y end
+    hy = L / 2 + 0.04
+    for sx in (-1, 1):
+        parts.append(cyl(0.015, 0.22, (sx * (W / 2 - 0.03), hy, 0.95), blue, verts=12))
+        parts.append(cyl(0.015, 0.06, (sx * (W / 2 - 0.03), L / 2 + 0.01, 0.845), blue, axis="Y", verts=12))
+        parts.append(sphere(0.016, (sx * (W / 2 - 0.03), hy, 1.06), blue))
+        parts.append(cyl(0.014, 0.1, (sx * (W / 2 - 0.03), -L / 2 - 0.03, 0.88), blue, verts=12))
+    parts.append(cyl(0.016, W - 0.06, (0, hy, 1.06), blue, axis="X", verts=12))
+    parts.append(cyl(0.014, W - 0.06, (0, -L / 2 - 0.03, 0.93), blue, axis="X", verts=12))
+    # casters
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * (W / 2 - 0.07), sy * (L / 2 - 0.09)
+            parts.append(box((0.05, 0.05, 0.02), (x, y, 0.2), steel))
+            parts.append(box((0.008, 0.05, 0.1), (x - 0.025, y, 0.13), steel))
+            parts.append(box((0.008, 0.05, 0.1), (x + 0.025, y, 0.13), steel))
+            parts.append(rcyl(0.065, 0.035, (x, y, 0.065), rubber, axis="X", verts=20, bevel=0.01))
+            parts.append(cyl(0.03, 0.04, (x, y, 0.065), steel, axis="X", verts=12))
+    join(parts, "Trolley")
+    export("trolley")
+
+
 if __name__ == "__main__":
     build_rack()
     build_pallet()
@@ -693,4 +741,5 @@ if __name__ == "__main__":
     build_ctu()
     build_amr()
     build_cart_rack()
+    build_trolley()
     print("[models] done ->", OUT)

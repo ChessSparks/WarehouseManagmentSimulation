@@ -3,6 +3,40 @@ import * as THREE from 'three';
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const HIP_STAND = 0.93;
 const HIP_SIT = 0.5;
+/** Hand trolley (blender TROLLEY_SHELVES / TROLLEY_L): 2 cartons per shelf, top shelf first. */
+const TROLLEY_SLOTS = [0.84, 0.24].flatMap((y) => [new THREE.Vector3(0, y, 0.245), new THREE.Vector3(0, y, -0.245)]);
+const HANDLE = 1.15; // operator → trolley centre while pushing
+const PIVOT = 0.6; // operator → turning point of operator + trolley
+const BELT_H = 0.75; // belt top of the conveyor segment (station.conveyorHeight)
+
+let bubbleMat = null;
+/** Translucent bubble-wrap material (small air cushions drawn on a canvas). */
+function bubble() {
+  if (bubbleMat) return bubbleMat;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(220,235,255,0.55)';
+  g.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const cx = x * 16 + (y % 2 ? 8 : 0) + 4, cy = y * 16 + 8;
+      const grd = g.createRadialGradient(cx - 2, cy - 2, 1, cx, cy, 7);
+      grd.addColorStop(0, 'rgba(255,255,255,0.95)');
+      grd.addColorStop(1, 'rgba(170,200,235,0.35)');
+      g.fillStyle = grd;
+      g.beginPath();
+      g.arc(cx, cy, 6, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  bubbleMat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.15, metalness: 0, depthWrite: false });
+  return bubbleMat;
+}
 
 /** Simple jointed worker figure, facing +Z: hips > torso/head/arms, hips > thighs > shins. */
 function buildFigure(colors) {
@@ -59,104 +93,250 @@ function buildFigure(colors) {
 }
 
 /**
- * Production operator (OP1, OP2 on the floor plan). Sits at the table; when an incoming rack
- * holds a carton nobody else is fetching, walks there along the walkway, takes the topmost
- * carton, carries it back, sits down and works on it for workTime seconds. The carton is then
- * used up. The AMR has right of way in its corridor: operators wait at its edge.
+ * The long conveyor close to the wall behind the operators' backs. Both operators put their
+ * commissioned cartons on it; it carries them (accumulating) to its far end, where they are
+ * taken on into production.
+ */
+export class WallConveyor {
+  constructor(model, { start, yaw, length }, speed = 0.45) {
+    this.root = new THREE.Group();
+    this.root.name = 'Production conveyor';
+    this.root.position.copy(start);
+    this.root.rotation.y = yaw; // local +Z (the segments' direction) = flow direction
+    for (let z = 0; z < length - 1e-6; z += 2) {
+      const seg = model.clone();
+      seg.position.z = z;
+      this.root.add(seg);
+    }
+    this.length = length;
+    this.speed = speed;
+    this.items = []; // { mesh, s, t }, s along the flow
+    this.shipped = 0;
+  }
+  /** Is there room to put a carton down at s? */
+  free(s) {
+    return !this.items.some((it) => Math.abs(it.s - s) < 0.6);
+  }
+  put(mesh, s) {
+    this.root.attach(mesh);
+    mesh.position.set(0, BELT_H, s);
+    mesh.rotation.set(0, Math.PI / 2, 0);
+    this.items.push({ mesh, s, t: 0 });
+  }
+  update(dt) {
+    const end = this.length - 0.3;
+    let limit = end;
+    for (const it of this.items.sort((a, b) => b.s - a.s)) {
+      it.s = Math.min(limit, it.s + this.speed * dt);
+      it.mesh.position.z = it.s;
+      if (it.s >= end - 1e-6) it.t += dt;
+      limit = it.s - 0.45;
+    }
+    for (const it of this.items.filter((i) => i.t > 1.5)) {
+      it.mesh.removeFromParent();
+      this.items.splice(this.items.indexOf(it), 1);
+      this.shipped++;
+    }
+  }
+}
+
+/**
+ * Production operator (OP1, OP2 on the floor plan), working standing.
  *
- * Actions: pose (sit/stand) | walk (polyline) | turn | reach | wait | call
+ * Cycle: when an incoming rack holds cartons, the operator pushes the hand trolley along the
+ * walkway to it, parks it out of the AMR's lane, takes up to four cartons one by one from the
+ * rack and puts them on the trolley, then pushes it back. At the desk rack each carton is
+ * commissioned (bubble-wrapped, workTime s), then the operator turns round and puts it on the
+ * long conveyor at the wall behind their back, which takes it away to production.
+ * The AMR has right of way in its corridor:
+ * operators wait at its edge.
+ *
+ * Actions: walk | push (walk with the trolley) | turn | uturn (turn with the trolley) | reach |
+ *          wrap | until | call
  */
 export class Operator {
-  constructor(place, opts, prod, amr) {
+  constructor(place, opts, prod, amr, parent, models, belt) {
     this.name = place.name;
     this.place = place;
     this.opts = opts;
     this.prod = prod;
     this.amr = amr;
+    this.parent = parent;
     const fig = buildFigure(place.name === 'OP1'
       ? { vest: 0xff7a00, shirt: 0x2d4f8a, helmet: 0xffffff }
       : { vest: 0xd8ff1f, shirt: 0x6b2d2d, helmet: 0x1e6fff });
     Object.assign(this, fig);
     this.root.name = place.name;
-    this.root.position.copy(place.seat);
+    this.root.position.copy(place.stand);
     this.root.rotation.y = place.yaw;
-    this.sit = 1;
+    parent.add(this.root);
+
+    this.trolley = new THREE.Group();
+    this.trolley.name = `${place.name} trolley`;
+    this.trolley.add(models.trolley.clone());
+    this.trolley.position.copy(place.trolleyHome);
+    parent.add(this.trolley);
+    this.onTrolley = TROLLEY_SLOTS.map(() => null);
+
+    this.belt = belt;
+
+    this.sit = 0;
     this.phase = 0;
     this.speedNow = 0;
     this.carry = 0;
     this.reach = 0;
+    this.pushing = 0;
     this.carton = null;
     this.queue = [];
     this.current = null;
+    this.ctx = {};
     this.state = 'Waiting for cartons';
-    this.used = 0;
+    this.used = 0; // cartons commissioned
     this._pose(0);
   }
 
   get busy() {
     return !!this.current || this.queue.length > 0;
   }
+  get trolleyLoad() {
+    return this.onTrolley.filter(Boolean).length;
+  }
 
-  /** Nearest incoming rack (standing on its location) with a carton nobody is fetching yet. */
+  /** Nearest incoming rack (standing on its location) with cartons nobody is fetching yet. */
   _target() {
     const free = this.prod.slots.filter((s) => s.rack && !s.reserved && s.rack.load - s.rack.claims > 0);
-    const p = this.place.seat;
-    return free.sort((a, b) => a.face.distanceTo(p) - b.face.distanceTo(p))[0] ?? null;
+    const p = this.place.trolleyHome;
+    return free.sort((a, b) => a.pos.distanceTo(p) - b.pos.distanceTo(p))[0] ?? null;
   }
 
   _plan() {
+    if (this.trolleyLoad) return this._planCommission();
     const s = this._target();
-    if (!s) return;
+    if (s) this._planFetch(s);
+  }
+
+  /** Push the trolley to rack slot s, load cartons, push it back home. */
+  _planFetch(s) {
     const rack = s.rack;
-    rack.claims++;
-    const seat = this.place.seat;
-    const wx = this.place.walkways[s.walkway];
-    const out = [new THREE.Vector3(wx, 0, seat.z), new THREE.Vector3(wx, 0, s.face.z), s.face.clone()];
-    const back = [new THREE.Vector3(wx, 0, s.face.z), new THREE.Vector3(wx, 0, seat.z), seat.clone()];
+    const k = Math.min(TROLLEY_SLOTS.length, rack.load - rack.claims);
+    rack.claims += k;
+    rack.visits = (rack.visits ?? 0) + 1;
+    const pl = this.place;
+    const home = pl.trolleyHome.clone().setZ(pl.trolleyHome.z - (HANDLE - PIVOT)); // pivot at home
+    const wx = pl.walkways[s.walkway];
+    const d = s.pos.z >= home.z ? 1 : -1;
+    let parkZ = s.pos.z - 0.5 * d;
+    if (d > 0) parkZ = Math.min(parkZ, this.prod.parkLimitZ);
+    const park = new THREE.Vector3(wx, 0, parkZ);
+    const yawD = d > 0 ? 0 : Math.PI;
+    const stand = park.clone().setZ(parkZ - PIVOT * d); // behind the handle at the park
+    const toRack = Math.atan2(s.pos.x - s.face.x, s.pos.z - s.face.z);
+    const steps = [
+      { type: 'call', fn: () => this._grab(), status: 'Taking the trolley' },
+      { type: 'push', points: [new THREE.Vector3(wx, 0, home.z), park], status: `Pushing the trolley to ${s.label}` },
+      { type: 'uturn', yaw: yawD },
+      { type: 'call', fn: () => this._release() },
+    ];
+    for (let j = 0; j < k; j++) {
+      steps.push(
+        { type: 'walk', points: [s.face.clone()], status: `Fetching carton ${j + 1}/${k} from ${s.label}` },
+        { type: 'turn', yaw: toRack },
+        { type: 'reach', to: 1 },
+        { type: 'call', fn: () => this._takeFromRack(rack) },
+        { type: 'reach', to: 0 },
+        { type: 'walk', points: [stand.clone()], status: 'Putting the carton on the trolley' },
+        { type: 'turn', yaw: yawD },
+        { type: 'reach', to: 1 },
+        { type: 'call', fn: () => this._putOnTrolley() },
+        { type: 'reach', to: 0 },
+      );
+    }
+    steps.push(
+      { type: 'call', fn: () => this._grab(), status: 'Pushing the trolley back' },
+      {
+        type: 'push', points: [new THREE.Vector3(wx, 0, home.z), home], status: 'Pushing the trolley back',
+        leave: () => (rack.visits = Math.max(0, rack.visits - 1)), // out of the AMR's way now
+      },
+      { type: 'uturn', yaw: pl.yaw },
+      { type: 'call', fn: () => this._release() },
+    );
+    this.queue.push(...steps);
+  }
+
+  /** One carton: trolley → desk rack (bubble wrap) → wall conveyor behind the operator. */
+  _planCommission() {
+    const pl = this.place;
     this.queue.push(
-      { type: 'pose', sit: 0, status: `Standing up: carton waiting at ${s.label}` },
-      { type: 'walk', points: out, status: `Walking to ${s.label}` },
-      { type: 'turn', yaw: Math.atan2(s.pos.x - s.face.x, s.pos.z - s.face.z) },
-      { type: 'reach', to: 1, status: `Taking a carton from ${s.label}` },
-      {
-        type: 'call', fn: () => {
-          rack.claims--;
-          let k = -1;
-          rack.cartons.forEach((c, i) => c && (k < 0 || rack.slots[i].y > rack.slots[k].y) && (k = i));
-          if (k < 0) return;
-          this.carton = rack.cartons[k];
-          rack.cartons[k] = null;
-          this.root.attach(this.carton);
-          this.carton.position.set(0, 0.78, 0.4);
-          this.carton.rotation.set(0, Math.PI / 2, 0);
-          this.carry = 1;
-        },
-      },
+      { type: 'reach', to: 1, status: 'Taking a carton from the trolley' },
+      { type: 'call', fn: () => this._takeFromTrolley() },
       { type: 'reach', to: 0 },
-      { type: 'walk', points: back, status: 'Carrying the carton to the table' },
-      { type: 'turn', yaw: this.place.yaw },
-      { type: 'pose', sit: 1, status: 'Sitting down' },
-      {
-        type: 'call', fn: () => {
-          if (!this.carton) return;
-          this.root.parent.attach(this.carton);
-          this.carton.position.copy(this.place.desk);
-          this.carton.rotation.set(0, Math.PI / 2, 0);
-          this.carry = 0;
-        },
-      },
-      { type: 'wait', t: this.opts.workTime, status: 'Working on the carton' },
-      {
-        type: 'call', fn: () => {
-          if (!this.carton) return;
-          this.carton.removeFromParent();
-          this.carton = null;
-          this.used++;
-        },
-      },
+      { type: 'walk', points: [pl.desk.face.clone()], status: `Carrying the carton to ${pl.desk.label}` },
+      { type: 'turn', yaw: -Math.PI / 2 },
+      { type: 'wrap', t: this.opts.workTime, status: `Commissioning at ${pl.desk.label}: bubble wrap` },
+      { type: 'walk', points: pl.toBelt.map((p) => p.clone()), status: 'Bringing it to the conveyor behind' },
+      { type: 'turn', yaw: Math.PI },
+      { type: 'until', test: () => this.belt.free(pl.beltS), status: 'Waiting for a gap on the conveyor' },
+      { type: 'reach', to: 1 },
+      { type: 'call', fn: () => this._putOnConveyor(), status: 'Putting it on the conveyor' },
+      { type: 'reach', to: 0 },
+      { type: 'walk', points: pl.back.map((p) => p.clone()), status: 'Back to the trolley' },
+      { type: 'turn', yaw: pl.yaw },
     );
   }
 
+  // ------------------------------------------------------------------ handling
+  _grab() {
+    this.root.attach(this.trolley);
+    this.trolley.position.set(0, 0, HANDLE);
+    this.trolley.rotation.set(0, 0, 0);
+    this.pushing = 1;
+  }
+  _release() {
+    this.parent.attach(this.trolley);
+    this.pushing = 0;
+  }
+  _hold(box) {
+    this.carton = box;
+    this.root.attach(box);
+    box.position.set(0, 0.78, 0.4);
+    box.rotation.set(0, Math.PI / 2, 0);
+    this.carry = 1;
+  }
+  _takeFromRack(rack) {
+    rack.claims = Math.max(0, rack.claims - 1);
+    let k = -1;
+    rack.cartons.forEach((c, i) => c && (k < 0 || rack.slots[i].y > rack.slots[k].y) && (k = i));
+    if (k < 0) return;
+    const box = rack.cartons[k];
+    rack.cartons[k] = null;
+    this._hold(box);
+  }
+  _putOnTrolley() {
+    if (!this.carton) return;
+    const i = this.onTrolley.findIndex((c) => !c);
+    this.trolley.attach(this.carton);
+    this.carton.position.copy(TROLLEY_SLOTS[i]);
+    this.carton.rotation.set(0, 0, 0);
+    this.onTrolley[i] = this.carton;
+    this.carton = null;
+    this.carry = 0;
+  }
+  _takeFromTrolley() {
+    const i = this.onTrolley.findIndex(Boolean);
+    if (i < 0) return;
+    const box = this.onTrolley[i];
+    this.onTrolley[i] = null;
+    this._hold(box);
+  }
+  _putOnConveyor() {
+    if (!this.carton) return;
+    this.belt.put(this.carton, this.place.beltS);
+    this.carton = null;
+    this.carry = 0;
+    this.used++;
+  }
+
+  // ------------------------------------------------------------------ simulation
   update(dt) {
     if (!this.busy) this._plan();
     this.speedNow = 0;
@@ -176,8 +356,8 @@ export class Operator {
   }
 
   /**
-   * Traffic rule: stepping into the AMR's corridor only while the AMR is not working within
-   * 3.5 m. Inside the corridor the operator keeps walking (the AMR waits for them).
+   * Traffic rule: stepping (or pushing the trolley) into the AMR's corridor only while the AMR
+   * is not working within 3.5 m. Inside the corridor the operator keeps going (the AMR waits).
    */
   _blocked(p) {
     const inC = this.prod.inCorridor;
@@ -186,16 +366,14 @@ export class Operator {
     return this.amr.working && Math.hypot(p.x - a.x, p.z - a.z) < 3.5;
   }
 
+  _fwd(yaw = this.root.rotation.y) {
+    return new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  }
+
   _step(a, dt) {
     const o = this.opts;
     const pos = this.root.position;
     switch (a.type) {
-      case 'pose': {
-        const d = a.sit - this.sit;
-        const max = dt / 0.8;
-        this.sit = Math.abs(d) <= max ? a.sit : this.sit + Math.sign(d) * max;
-        return this.sit === a.sit;
-      }
       case 'reach': {
         const d = a.to - this.reach;
         const max = dt / 0.5;
@@ -204,6 +382,8 @@ export class Operator {
       }
       case 'turn':
         return this._turn(a.yaw, dt);
+      case 'uturn':
+        return this._unitTurn(a.yaw, dt);
       case 'walk': {
         a.i ??= 0;
         const t = a.points[a.i];
@@ -223,11 +403,55 @@ export class Operator {
         } else this.state = 'Waiting for the AMR to pass';
         return false;
       }
-      case 'wait':
+      case 'push': {
+        // the waypoints are for the pivot between operator and trolley
+        a.i ??= 0;
+        a.start ??= pos.clone();
+        if (a.leave && !a.left && pos.distanceTo(a.start) > 2) (a.left = true), a.leave();
+        const t = a.points[a.i];
+        if (!t) {
+          if (a.leave && !a.left) (a.left = true), a.leave();
+          return true;
+        }
+        const m = pos.clone().addScaledVector(this._fwd(), PIVOT);
+        const dx = t.x - m.x, dz = t.z - m.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1e-3) {
+          a.i++;
+          return false;
+        }
+        if (!this._unitTurn(Math.atan2(dx, dz), dt)) return false;
+        const v = o.walkSpeed * 0.75;
+        const step = Math.min(v * dt, dist);
+        const dir = new THREE.Vector3(dx / dist, 0, dz / dist);
+        const next = pos.clone().addScaledVector(dir, step);
+        const front = next.clone().addScaledVector(this._fwd(), HANDLE + 0.5);
+        if (!this._blocked(next) && !this._blocked(front)) {
+          pos.copy(next);
+          this.speedNow = v;
+        } else this.state = 'Waiting for the AMR to pass';
+        return false;
+      }
+      case 'wrap': {
+        // bubble wrap grows over the carton while the operator works on it
+        if (!a.mesh && this.carton) {
+          const g = new THREE.BoxGeometry(0.4, 0.42, 0.5);
+          g.translate(0, 0.21, 0);
+          a.mesh = new THREE.Mesh(g, bubble());
+          a.mesh.name = 'BubbleWrap';
+          a.mesh.scale.y = 0.02;
+          this.carton.add(a.mesh);
+          a.total = a.t;
+        }
         a.t -= dt;
+        if (a.mesh) a.mesh.scale.y = Math.min(1, 0.02 + (1 - a.t / a.total) * 1.1);
+        this.wrapping = a.t > 0;
         return a.t <= 0;
+      }
+      case 'until':
+        return a.test();
       case 'call':
-        a.fn();
+        a.fn(this.ctx);
         return true;
       default:
         return true;
@@ -245,26 +469,38 @@ export class Operator {
     return false;
   }
 
-  /** Blend sitting, walking (leg and arm swing), carrying and reaching. */
+  /** Turn operator + trolley together about the point between them. */
+  _unitTurn(target, dt) {
+    if (!this.pushing) return this._turn(target, dt);
+    const m = this.root.position.clone().addScaledVector(this._fwd(), PIVOT);
+    const done = this._turn(target, dt * 0.45);
+    this.root.position.copy(m).addScaledVector(this._fwd(), -PIVOT);
+    if (!done) this.speedNow = 0.4;
+    return done;
+  }
+
+  /** Blend walking (leg and arm swing), pushing, carrying, reaching and working. */
   _pose(dt) {
-    const s = this.sit;
     this.phase += dt * this.speedNow * 5.5;
     const walk = this.speedNow > 0 ? 1 : 0;
-    this.swing = (this.swing ?? 0) + ((walk ? 1 : 0) - (this.swing ?? 0)) * Math.min(1, dt * 8);
-    const sw = Math.sin(this.phase) * 0.5 * this.swing * (1 - s);
-    this.hips.position.y = HIP_STAND + (HIP_SIT - HIP_STAND) * s;
+    this.swing = (this.swing ?? 0) + (walk - (this.swing ?? 0)) * Math.min(1, dt * 8);
+    const sw = Math.sin(this.phase) * 0.5 * this.swing;
+    this.hips.position.y = HIP_STAND - (this.pushing ? 0.02 : 0);
+    this.hips.rotation.x = this.pushing ? 0.12 : 0;
     this.legs.forEach(({ hip, knee }, i) => {
       const side = i ? 1 : -1;
-      hip.rotation.x = (-Math.PI / 2) * s + side * sw;
-      knee.rotation.x = (Math.PI / 2) * s + Math.max(0, -side * sw) * 1.2;
+      hip.rotation.x = side * sw - (this.pushing ? 0.12 : 0);
+      knee.rotation.x = Math.max(0, -side * sw) * 1.2;
     });
-    const work = s * (this.carton ? 0.9 : 0.55); // hands on the table while seated
+    const t = performance.now() / 1000;
+    const work = this.wrapping ? Math.sin(t * 6) * 0.15 : 0;
     this.arms.forEach(({ sh, fore }, i) => {
       const side = i ? 1 : -1;
-      const carry = this.carry * (1 - s);
-      sh.rotation.x = -side * sw * 0.8 * (1 - carry) - carry * 0.55 - this.reach * 1.1 - work;
-      sh.rotation.z = side * (0.08 + carry * 0.12);
-      fore.rotation.x = -carry * 0.9 - this.reach * 0.3 - s * 0.6;
+      const hold = this.pushing ? 0 : this.carry;
+      const armSwing = this.pushing || hold ? 0 : -side * sw * 0.8;
+      sh.rotation.x = armSwing - hold * 0.55 - this.pushing * 1.05 - this.reach * 1.1 + side * work;
+      sh.rotation.z = side * (0.08 + hold * 0.12 + this.pushing * 0.05);
+      fore.rotation.x = -hold * 0.9 - this.pushing * 0.35 - this.reach * 0.3 - (this.wrapping ? 0.5 : 0);
     });
   }
 }

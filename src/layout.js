@@ -281,11 +281,19 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const operators = [];
   let pX0 = wallX, zTop = zMin, zBot = zMax;
   let inCorridor = () => false;
+  let parkLimitZ = Infinity;
+  let belt = null;
   if (pc) {
-    const sx = pc.width / 640, sz = pc.depth / 650;
+    // Along the shared wall the hall spans the last three doors (doors 2-4 with four aisles), from
+    // 0.5 m beyond the edge of the first of them to 0.5 m beyond the last; the production door
+    // (at the CTU handover) is one of them.
+    const edge = 3.4 / 2 + 0.5;
+    const nA = cfg.aisles.length;
+    zTop = Math.min(aisleZ(Math.max(0, nA - 3)), handZ) - edge;
+    zBot = Math.max(aisleZ(nA - 1), handZ) + edge;
+    const depth = zBot - zTop;
+    const sx = pc.width / 640, sz = depth / 650;
     pX0 = wallX - pc.width;
-    zTop = handZ - (588 - 30) * sz; // the plan's door centre (y = 588 px) is at the production door
-    zBot = zTop + pc.depth;
     const P = (px, py) => new THREE.Vector3(pX0 + px * sx, 0, zTop + (py - 30) * sz);
     const spotW = 82 * sx, spotD = 126 * sz;
 
@@ -311,7 +319,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
           kind: 'prod', label, node: id, graph: amrGraph, pos,
           yaw: pos.x > np.x ? Math.PI / 2 : -Math.PI / 2, // AMR heading when driving in
           approach: Math.abs(pos.x - np.x),
-          face: P(px > 300 ? 395 : 190, py), // where an operator stands to take cartons
+          face: P(px > 300 ? 395 : 166, py), // where an operator stands to take cartons
           walkway: px > 300 ? 310 : 190,
         },
         [0.95, 2.1, 1.4],
@@ -321,15 +329,25 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       prodSlots[i].rack = null;
       paintSpot(pos, label, pos, Math.PI / 2, 0x5cff8d, '#5cff8d', spotW / 2, spotD / 2);
     });
+    // the door path joins the lane straight across, at the door's height
+    const lx = P(laneX, 0).x;
+    let junction = laneNodes.find(([z]) => Math.abs(z - handZ) < 0.3)?.[1];
+    if (!junction) {
+      junction = amrGraph.addNode('P-JUNCTION', lx, handZ, { name: 'Lane at the production door' });
+      laneNodes.push([handZ, junction]);
+    }
     laneNodes.sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < laneNodes.length; i++) amrGraph.addEdge(laneNodes[i - 1][1], laneNodes[i][1]);
     const bottom = laneNodes[laneNodes.length - 1][1];
-    amrGraph.addEdge(door, bottom);
+    amrGraph.addEdge(door, junction);
     amrGraph.addEdge(bottom, 'P-IN-05');
     // the AMR's corridor: operators only step into it when the AMR is not working close by
-    const lx = P(laneX, 0).x, z0 = laneNodes[0][0] - 1, bz = amrGraph.get(bottom).pos.z, x5 = amrGraph.get('P-IN-05').pos.x;
+    const z0 = laneNodes[0][0] - 1, bz = amrGraph.get(bottom).pos.z, x5 = amrGraph.get('P-IN-05').pos.x;
+    parkLimitZ = bz - 1.0 - 1.2; // a parked trolley must stay out of the AMR's bottom lane
     inCorridor = (p) =>
-      (Math.abs(p.x - lx) < 0.9 && p.z > z0 && p.z < bz + 1) || (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < wallX);
+      (Math.abs(p.x - lx) < 0.9 && p.z > z0 && p.z < bz + 1) || // main lane
+      (Math.abs(p.z - handZ) < 1.0 && p.x > lx - 0.9 && p.x < wallX) || // to the door
+      (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9); // bottom lane to IN-05
 
     // desk racks (DeskRack device carts), facing the aisle
     [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
@@ -342,50 +360,39 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       root.add(d);
     });
 
-    // operator places: chair (operator faces +Z, toward the table) and table
-    const wood = new THREE.MeshStandardMaterial({ color: 0xc9a77c, roughness: 0.6 });
-    const metal = new THREE.MeshStandardMaterial({ color: 0x5b6270, metalness: 0.6, roughness: 0.4 });
-    const black = new THREE.MeshStandardMaterial({ color: 0x1c1f24, roughness: 0.6 });
-    const screen = new THREE.MeshBasicMaterial({ color: 0x3aa0ff });
-    const add = (geo, mat, x, y, z, parent) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.castShadow = m.receiveShadow = true;
-      parent.add(m);
-      return m;
-    };
-    [['OP1', [238, 172], [239, 231, 52, 62]], ['OP2', [263, 408], [263, 463, 52, 62]]].forEach(([name, [cx, cy], [tx, ty, tw, td]]) => {
-      const seat = P(cx, cy);
-      const tc = P(tx, ty);
-      const w = tw * sx, d = td * sz;
-      const table = new THREE.Group();
-      table.position.copy(tc);
-      add(new THREE.BoxGeometry(w, 0.04, d), wood, 0, 0.73, 0, table);
-      for (const ex of [-1, 1]) for (const ez of [-1, 1]) add(new THREE.BoxGeometry(0.05, 0.71, 0.05), metal, ex * (w / 2 - 0.06), 0.355, ez * (d / 2 - 0.06), table);
-      add(new THREE.BoxGeometry(0.5, 0.3, 0.03), black, 0, 1.0, d / 2 - 0.15, table).rotation.y = Math.PI;
-      add(new THREE.PlaneGeometry(0.46, 0.26), screen, 0, 1.0, d / 2 - 0.167, table).rotation.y = Math.PI;
-      add(new THREE.BoxGeometry(0.06, 0.12, 0.06), black, 0, 0.81, d / 2 - 0.15, table);
-      root.add(table);
-      const chair = new THREE.Group();
-      chair.position.copy(seat);
-      add(new THREE.BoxGeometry(0.48, 0.07, 0.46), black, 0, 0.46, 0, chair);
-      add(new THREE.BoxGeometry(0.46, 0.5, 0.05), black, 0, 0.78, -0.24, chair);
-      add(new THREE.CylinderGeometry(0.03, 0.03, 0.4), metal, 0, 0.22, 0, chair);
-      for (let k = 0; k < 5; k++) {
-        const leg = add(new THREE.BoxGeometry(0.04, 0.03, 0.3), metal, Math.sin((k * 2 * Math.PI) / 5) * 0.15, 0.04, Math.cos((k * 2 * Math.PI) / 5) * 0.15, chair);
-        leg.rotation.y = (k * 2 * Math.PI) / 5;
-      }
-      root.add(chair);
+    // operator places (OP1, OP2). Where the plan has a table there is now each operator's hand
+    // trolley; the operator's desk rack (bubble-wrap commissioning) is to the left, and one long
+    // conveyor close to the wall behind the operators' backs takes the commissioned cartons away.
+    const deskZ = [163, 301, 439].map((py) => P(126, py).z);
+    const deskFaceX = P(168, 0).x;
+    const SEG_L = 2;
+    // along the wall behind the operators (the plan's top wall), flowing toward the left corner
+    const beltX0 = wallX - 0.8;
+    belt = { start: new THREE.Vector3(beltX0, 0, zTop + 0.6), yaw: -Math.PI / 2, length: Math.floor((beltX0 - pX0 - 0.4) / SEG_L) * SEG_L };
+    const beltStandZ = belt.start.z + 0.75;
+    const leftWalk = P(190, 0).x;
+    [['OP1', [239, 231], 0, false], ['OP2', [263, 463], 2, true]].forEach(([name, [tx, ty], desk, viaWalkway]) => {
+      const T = P(tx, ty); // trolley home (centre)
+      const S = T.clone().setZ(T.z - 1.15); // operator stands behind the trolley handle, facing +Z
+      // to the belt: straight back behind the operator's place, or up the left walkway
+      const bx = viaWalkway ? leftWalk : S.x;
+      const toBelt = viaWalkway
+        ? [new THREE.Vector3(leftWalk, 0, deskZ[desk]), new THREE.Vector3(bx, 0, beltStandZ)]
+        : [new THREE.Vector3(bx, 0, beltStandZ)];
+      const back = viaWalkway ? [new THREE.Vector3(leftWalk, 0, S.z), S.clone()] : [S.clone()];
       const tag = new THREE.Mesh(
         new THREE.PlaneGeometry(1.6, 0.4),
         new THREE.MeshBasicMaterial({ map: floorTextTexture(name, renderer, '#ffd21f'), transparent: true, depthWrite: false }),
       );
       tag.rotation.x = -Math.PI / 2;
-      tag.position.set(seat.x, 0.01, seat.z - 0.75);
+      tag.position.set(S.x + 0.9, 0.01, S.z + 0.05);
       labelGroup.add(tag);
+      paintSpot(T, '', T, 0, 0xffd21f, '#ffd21f', 0.4, 0.62);
       operators.push({
-        name, seat, yaw: 0,
-        desk: new THREE.Vector3(tc.x, 0.75, tc.z - d / 2 + 0.3), // where the carton goes
+        name, stand: S, trolleyHome: T, yaw: 0,
+        desk: { label: `DESK-${desk + 1}`, face: new THREE.Vector3(deskFaceX, 0, deskZ[desk]) },
+        toBelt, back,
+        beltS: belt.start.x - bx, // where on the belt this operator puts cartons
         walkways: { 190: P(190, 0).x, 310: P(310, 0).x },
       });
     });
@@ -601,7 +608,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     productionDoor: st && prodDoor >= 0 ? doors[prodDoor] : null,
     station,
     production: pc && {
-      graph: amrGraph, slots: prodSlots, operators, inCorridor, home: 'AMR-H', door: 'P-DOOR', homeYaw: -Math.PI / 2,
+      graph: amrGraph, slots: prodSlots, operators, inCorridor, parkLimitZ, belt, home: 'AMR-H', door: 'P-DOOR', homeYaw: -Math.PI / 2,
       bounds: { x0: pX0, x1: wallX, z0: zTop, z1: zBot },
       wallX, shutter: st && prodDoor >= 0 ? doors[prodDoor] : null, doorZ: handZ, cfg: pc,
     },
