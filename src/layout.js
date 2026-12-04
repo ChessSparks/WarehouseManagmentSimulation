@@ -272,7 +272,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // with the rack warehouse, door near its bottom end at the CTU handover):
   //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location
   //   right column: 4 incoming rack locations
-  //   middle:       operators OP1 and OP2, each with a chair and a table
+  //   middle:       operators OP1 and OP2 (on the plan with a chair and a table; here they work
+  //                 standing, with a hand trolley where the table is)
   // The AMR drops full carton racks on the incoming locations and takes empty ones back.
   const pc = st && cfg.production;
   const roomH = 9;
@@ -349,14 +350,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       (Math.abs(p.z - handZ) < 1.0 && p.x > lx - 0.9 && p.x < wallX) || // to the door
       (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9); // bottom lane to IN-05
 
-    // desk racks (DeskRack device carts), facing the aisle
+    // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle;
+    // both operators commission at all three, taking the next free one in turn
+    const commissionDesk = { OP1: 0, OP2: 2 }; // where each one starts
     [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
       const pos = P(px, py);
       paintSpot(pos, `DESK-${i + 1}`, pos.clone().setX(pos.x + spotW / 2 + 0.25), Math.PI / 2, 0x8fb7ff, '#8fb7ff', spotW / 2, spotD / 2);
       if (!models.deskRack) return;
       const d = models.deskRack.clone();
       d.position.copy(pos);
-      d.rotation.y = Math.PI / 2;
+      d.rotation.y = -Math.PI / 2;
       root.add(d);
     });
 
@@ -371,15 +374,18 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     belt = { start: new THREE.Vector3(beltX0, 0, zTop + 0.6), yaw: -Math.PI / 2, length: Math.floor((beltX0 - pX0 - 0.4) / SEG_L) * SEG_L };
     const beltStandZ = belt.start.z + 0.75;
     const leftWalk = P(190, 0).x;
-    [['OP1', [239, 231], 0, false], ['OP2', [263, 463], 2, true]].forEach(([name, [tx, ty], desk, viaWalkway]) => {
+    [['OP1', [239, 231], commissionDesk.OP1, false], ['OP2', [263, 463], commissionDesk.OP2, true]].forEach(([name, [tx, ty], desk, viaWalkway]) => {
       const T = P(tx, ty); // trolley home (centre)
       const S = T.clone().setZ(T.z - 1.15); // operator stands behind the trolley handle, facing +Z
-      // to the belt: straight back behind the operator's place, or up the left walkway
+      // trolley to the belt (pivot points between operator and trolley, after leaving home):
+      // straight back behind the operator's place, or along and up the left walkway. The
+      // operator pulls it there, so at the belt they stand between the trolley and the belt.
       const bx = viaWalkway ? leftWalk : S.x;
-      const toBelt = viaWalkway
-        ? [new THREE.Vector3(leftWalk, 0, deskZ[desk]), new THREE.Vector3(bx, 0, beltStandZ)]
-        : [new THREE.Vector3(bx, 0, beltStandZ)];
-      const back = viaWalkway ? [new THREE.Vector3(leftWalk, 0, S.z), S.clone()] : [S.clone()];
+      const pivotHome = T.clone().setZ(T.z - 0.55);
+      const beltPivotZ = beltStandZ + 0.6;
+      const beltRoute = viaWalkway
+        ? [new THREE.Vector3(leftWalk, 0, pivotHome.z), new THREE.Vector3(bx, 0, beltPivotZ)]
+        : [new THREE.Vector3(bx, 0, beltPivotZ)];
       const tag = new THREE.Mesh(
         new THREE.PlaneGeometry(1.6, 0.4),
         new THREE.MeshBasicMaterial({ map: floorTextTexture(name, renderer, '#ffd21f'), transparent: true, depthWrite: false }),
@@ -390,8 +396,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       paintSpot(T, '', T, 0, 0xffd21f, '#ffd21f', 0.4, 0.62);
       operators.push({
         name, stand: S, trolleyHome: T, yaw: 0,
-        desk: { label: `DESK-${desk + 1}`, face: new THREE.Vector3(deskFaceX, 0, deskZ[desk]) },
-        toBelt, back,
+        desks: deskZ.map((z, i) => ({ label: `DESK-${i + 1}`, face: new THREE.Vector3(deskFaceX, 0, z) })),
+        firstDesk: desk,
+        deskWalk: leftWalk, // to the desk racks along the left walkway
+        beltRoute,
+        beltStand: new THREE.Vector3(bx, 0, beltStandZ),
         beltS: belt.start.x - bx, // where on the belt this operator puts cartons
         walkways: { 190: P(190, 0).x, 310: P(310, 0).x },
       });
