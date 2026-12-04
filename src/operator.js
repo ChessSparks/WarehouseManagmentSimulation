@@ -93,6 +93,83 @@ function buildFigure(colors) {
 }
 
 /**
+ * Floor reservation between the operators, so that people and their trolleys never collide.
+ * The floor is a 0.25 m grid. Before an errand (a trolley trip to a rack, or taking one carton
+ * to the desk rack and the conveyor) an operator reserves every cell the errand sweeps: the
+ * trolley's outline along the pushing path, the circle it swings through when it turns, where
+ * it is parked, and the walking paths. All cells are taken at once and given back at the end,
+ * so two operators can never wait for each other. Each operator's home (trolley and standing
+ * place) stays reserved for them.
+ */
+export class Traffic {
+  static CELL = 0.25;
+  constructor() {
+    this.owner = new Map();
+  }
+  static key(i, j) {
+    return `${i},${j}`;
+  }
+  /** Shape builders: add the cells covered by a circle, a walk or a push to `set`. */
+  static circle(set, p, r) {
+    const c = Traffic.CELL;
+    const rr = r + c / 2;
+    for (let i = Math.floor((p.x - rr) / c); i <= Math.floor((p.x + rr) / c); i++) {
+      for (let j = Math.floor((p.z - rr) / c); j <= Math.floor((p.z + rr) / c); j++) {
+        if (Math.hypot((i + 0.5) * c - p.x, (j + 0.5) * c - p.z) <= rr) set.add(Traffic.key(i, j));
+      }
+    }
+    return set;
+  }
+  static walk(set, pts, r = 0.35) {
+    for (let k = 1; k < pts.length; k++) {
+      const a = pts[k - 1], b = pts[k];
+      const n = Math.max(1, Math.ceil(a.distanceTo(b) / 0.1));
+      for (let t = 0; t <= n; t++) Traffic.circle(set, a.clone().lerp(b, t / n), r);
+    }
+    return set;
+  }
+  /** Operator + trolley pushed through the pivot points, starting with heading yaw0. */
+  static push(set, pts, yaw0, yawEnd) {
+    let heading = yaw0;
+    const turn = (p) => Traffic.circle(set, p, 1.1);
+    for (let k = 1; k < pts.length; k++) {
+      const a = pts[k - 1], b = pts[k];
+      const len = a.distanceTo(b);
+      if (len < 1e-3) continue;
+      const f = b.clone().sub(a).divideScalar(len);
+      const h = Math.atan2(f.x, f.z);
+      if (Math.abs(Math.atan2(Math.sin(h - heading), Math.cos(h - heading))) > 0.05) turn(a);
+      heading = h;
+      const n = Math.ceil(len / 0.1);
+      for (let t = 0; t <= n; t++) {
+        const q = a.clone().lerp(b, t / n);
+        Traffic.circle(set, q.clone().addScaledVector(f, -PIVOT), 0.3); // operator
+        Traffic.circle(set, q.clone().addScaledVector(f, HANDLE - PIVOT - 0.25), 0.35); // trolley
+        Traffic.circle(set, q.clone().addScaledVector(f, HANDLE - PIVOT + 0.25), 0.35);
+      }
+    }
+    if (Math.abs(Math.atan2(Math.sin(yawEnd - heading), Math.cos(yawEnd - heading))) > 0.05) turn(pts[pts.length - 1]);
+    return set;
+  }
+  /** Who (other than op) holds one of the cells? */
+  blocker(op, set) {
+    for (const k of set) {
+      const o = this.owner.get(k);
+      if (o && o !== op) return o;
+    }
+    return null;
+  }
+  acquire(op, set) {
+    if (this.blocker(op, set)) return false;
+    for (const k of set) this.owner.set(k, op);
+    return true;
+  }
+  release(op, set) {
+    for (const k of set) if (this.owner.get(k) === op && !op.homeCells.has(k)) this.owner.delete(k);
+  }
+}
+
+/**
  * The long conveyor close to the wall behind the operators' backs. Both operators put their
  * commissioned cartons on it; it carries them (accumulating) to its far end, where they are
  * taken on into production.
@@ -155,7 +232,7 @@ export class WallConveyor {
  *          wrap | until | call
  */
 export class Operator {
-  constructor(place, opts, prod, amr, parent, models, belt) {
+  constructor(place, opts, prod, amr, parent, models, belt, traffic) {
     this.name = place.name;
     this.place = place;
     this.opts = opts;
@@ -179,6 +256,14 @@ export class Operator {
     this.onTrolley = TROLLEY_SLOTS.map(() => null);
 
     this.belt = belt;
+    // floor reservation: home = trolley at home + standing place
+    this.traffic = traffic;
+    const T = place.trolleyHome;
+    this.homeCells = new Set();
+    Traffic.circle(this.homeCells, T.clone().setZ(T.z - 0.25), 0.35);
+    Traffic.circle(this.homeCells, T.clone().setZ(T.z + 0.25), 0.35);
+    Traffic.circle(this.homeCells, place.stand, 0.3);
+    traffic.acquire(this, this.homeCells);
 
     this.sit = 0;
     this.phase = 0;
@@ -231,7 +316,19 @@ export class Operator {
     const yawD = d > 0 ? 0 : Math.PI;
     const stand = park.clone().setZ(parkZ - PIVOT * d); // behind the handle at the park
     const toRack = Math.atan2(s.pos.x - s.face.x, s.pos.z - s.face.z);
+    // walking between the parked trolley and the rack: around the trolley when the rack is
+    // straight ahead of it (left column)
+    const via = Math.abs(s.face.x - stand.x) < 1.5 ? [new THREE.Vector3(s.face.x, 0, stand.z)] : [];
+    const toFace = [...via, s.face.clone()];
+    const toStand = [...via.map((v) => v.clone()), stand.clone()];
+    // reserve the floor of the whole trip
+    const out = [home, new THREE.Vector3(wx, 0, home.z), park];
+    const cells = new Set(this.homeCells);
+    Traffic.push(cells, out, pl.yaw, yawD);
+    Traffic.push(cells, [...out].reverse(), yawD, pl.yaw);
+    Traffic.walk(cells, [stand, ...toFace]);
     const steps = [
+      this._reserve(cells, `trolley trip to ${s.label}`),
       { type: 'call', fn: () => this._grab(), status: 'Taking the trolley' },
       { type: 'push', points: [new THREE.Vector3(wx, 0, home.z), park], status: `Pushing the trolley to ${s.label}` },
       { type: 'uturn', yaw: yawD },
@@ -239,12 +336,12 @@ export class Operator {
     ];
     for (let j = 0; j < k; j++) {
       steps.push(
-        { type: 'walk', points: [s.face.clone()], status: `Fetching carton ${j + 1}/${k} from ${s.label}` },
+        { type: 'walk', points: toFace.map((p) => p.clone()), status: `Fetching carton ${j + 1}/${k} from ${s.label}` },
         { type: 'turn', yaw: toRack },
         { type: 'reach', to: 1 },
         { type: 'call', fn: () => this._takeFromRack(rack) },
         { type: 'reach', to: 0 },
-        { type: 'walk', points: [stand.clone()], status: 'Putting the carton on the trolley' },
+        { type: 'walk', points: toStand.map((p) => p.clone()), status: 'Putting the carton on the trolley' },
         { type: 'turn', yaw: yawD },
         { type: 'reach', to: 1 },
         { type: 'call', fn: () => this._putOnTrolley() },
@@ -258,15 +355,32 @@ export class Operator {
         leave: () => (rack.visits = Math.max(0, rack.visits - 1)), // out of the AMR's way now
       },
       { type: 'uturn', yaw: pl.yaw },
-      { type: 'call', fn: () => this._release() },
+      { type: 'call', fn: () => (this._release(), this.traffic.release(this, cells)) },
     );
     this.queue.push(...steps);
+  }
+
+  /** Wait until the floor of an errand is free of the other operators, then take it. */
+  _reserve(cells, what) {
+    return {
+      type: 'until',
+      test: () => {
+        if (this.traffic.acquire(this, cells)) return true;
+        const o = this.traffic.blocker(this, cells);
+        this.state = `Waiting for ${o?.name ?? 'the way'} to clear the way (${what})`;
+        return false;
+      },
+    };
   }
 
   /** One carton: trolley → desk rack (bubble wrap) → wall conveyor behind the operator. */
   _planCommission() {
     const pl = this.place;
+    const cells = new Set(this.homeCells);
+    Traffic.walk(cells, [pl.stand, pl.desk.face, ...pl.toBelt]);
+    Traffic.walk(cells, [pl.toBelt[pl.toBelt.length - 1], ...pl.back]);
     this.queue.push(
+      this._reserve(cells, `commissioning at ${pl.desk.label}`),
       { type: 'reach', to: 1, status: 'Taking a carton from the trolley' },
       { type: 'call', fn: () => this._takeFromTrolley() },
       { type: 'reach', to: 0 },
@@ -281,6 +395,7 @@ export class Operator {
       { type: 'reach', to: 0 },
       { type: 'walk', points: pl.back.map((p) => p.clone()), status: 'Back to the trolley' },
       { type: 'turn', yaw: pl.yaw },
+      { type: 'call', fn: () => this.traffic.release(this, cells) },
     );
   }
 

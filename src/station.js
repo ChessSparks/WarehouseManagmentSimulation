@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CTURobot } from './ctu.js';
 import { AMRRobot } from './amr.js';
-import { Operator, WallConveyor } from './operator.js';
+import { Operator, WallConveyor, Traffic } from './operator.js';
 
 /**
  * Robot arm geometry in the arm's local frame (Three.js axes, +Z = front).
@@ -276,8 +276,9 @@ export class DepalletizingLine {
     const prod = layout.production;
     this.prodBelt = new WallConveyor(models.conveyor, prod.belt);
     this.group.add(this.prodBelt.root);
+    this.traffic = new Traffic();
     this.operators = prod.operators.map(
-      (place) => new Operator(place, prod.cfg, prod, this.amr, this.group, { trolley: models.trolley }, this.prodBelt),
+      (place) => new Operator(place, prod.cfg, prod, this.amr, this.group, { trolley: models.trolley }, this.prodBelt, this.traffic),
     );
     this.amr.operators = this.operators;
     this.ctu = new CTURobot(models.ctu, cfg.ctu, info.ctu, this.amr);

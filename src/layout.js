@@ -319,7 +319,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
           kind: 'prod', label, node: id, graph: amrGraph, pos,
           yaw: pos.x > np.x ? Math.PI / 2 : -Math.PI / 2, // AMR heading when driving in
           approach: Math.abs(pos.x - np.x),
-          face: P(px > 300 ? 395 : 166, py), // where an operator stands to take cartons
+          face: P(px > 300 ? 395 : 160, py), // where an operator stands to take cartons
           walkway: px > 300 ? 310 : 190,
         },
         [0.95, 2.1, 1.4],
