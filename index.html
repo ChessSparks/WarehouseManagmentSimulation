@@ -21,7 +21,7 @@
       <section>
         <h2>Find location</h2>
         <form id="search">
-          <input id="search-input" list="locations" placeholder="e.g. B-07-3 or DOCK-02" autocomplete="off" />
+          <input id="search-input" list="locations" placeholder="e.g. B-07-3 or PAL-02" autocomplete="off" />
           <button type="submit">Go</button>
         </form>
         <datalist id="locations"></datalist>
@@ -38,6 +38,16 @@
           <button id="btn-follow" class="toggle">Follow</button>
         </div>
         <label class="slider">Sim speed <input id="speed" type="range" min="0.5" max="5" step="0.5" value="1" /><span id="speed-val">1×</span></label>
+      </section>
+
+      <section id="station-section">
+        <h2>Depalletizing station</h2>
+        <div id="station"></div>
+        <div class="row">
+          <button id="btn-feed">Feed pallet</button>
+          <button id="btn-ctu-hold" class="toggle">Hold CTU</button>
+          <button id="btn-station-view">View</button>
+        </div>
       </section>
 
       <section>

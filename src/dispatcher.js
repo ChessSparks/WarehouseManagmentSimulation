@@ -3,17 +3,19 @@ import { ribbonGeometry } from './pathfinding.js';
 
 const FORK_IN = 0.03; // carriage height (above the slot floor) that slides the tines into the pallet
 const FORK_UP = 0.15; // carriage height while the pallet is raised off the shelf
+const PALLET_H = 0.144; // height of an empty pallet (blender build_pallet), for stacking empties
 
 let nextId = 1;
 
 /**
- * Turns high-level tasks ("move pallet from A-03-2 to DOCK-04") into forklift
+ * Turns high-level tasks ("move pallet from A-03-2 to PAL-04") into forklift
  * actions along the predetermined lanes, and keeps slot reservations/inventory.
  */
 export class Dispatcher {
-  constructor({ forklift, layout, scene, onLog }) {
+  constructor({ forklift, layout, scene, line, onLog }) {
     this.f = forklift;
     this.L = layout;
+    this.line = line || null;
     this.tasks = [];
     this.active = null;
     this.auto = false;
@@ -33,6 +35,9 @@ export class Dispatcher {
       if (!from?.pallet || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
       if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;
       if (from === to) return 'Source and destination are the same';
+      if (to.kind === 'empties' && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
+      if (to.kind === 'empties' && to.stack.length >= to.capacity) return `${to.label} is full`;
+      if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has its carton: the robot takes it first`;
       from.reserved = to.reserved = true;
       task.text = `Move ${from.label} → ${to.label}`;
     } else if (task.type === 'goto') {
@@ -86,6 +91,7 @@ export class Dispatcher {
 
     if (task.type === 'move') {
       const { from, to } = task;
+      if (to.kind === 'empties') to.height = to.stack.length * PALLET_H; // set down on top of the stack
       travel(from.node, `Driving to ${from.label}`, false);
       actions.push(
         { type: 'turn', yaw: from.yaw, status: `Aligning with ${from.label}` },
@@ -127,13 +133,24 @@ export class Dispatcher {
     this.onLog(`Picked ${slot.sku} from ${slot.label}`);
     slot.pallet = null;
     slot.sku = null;
+    if (slot.kind === 'station') this.line?.palletRemoved(slot);
   }
 
   _detach(slot) {
     const { pallet, sku } = this.f.load;
+    if (slot.kind === 'empties') {
+      this.L.palletGroup.attach(pallet);
+      pallet.position.copy(slot.pos).setY(slot.height);
+      pallet.rotation.set(0, slot.rotY, 0);
+      slot.stack.push(pallet);
+      this.f.load = null;
+      this.onLog(`Empty pallet stacked at ${slot.label} (${slot.stack.length}/${slot.capacity})`);
+      return;
+    }
     this.L.putPallet(slot, pallet, sku);
     this.f.load = null;
     this.onLog(`Stored ${sku} at ${slot.label}`);
+    if (slot.kind === 'station') this.line?.palletArrived(slot);
   }
 
   _finish(task) {
@@ -172,21 +189,41 @@ export class Dispatcher {
     return empty[0];
   }
 
-  pickTarget() {
-    const docks = this.freeSlots('dock', false);
-    return docks[Math.floor(Math.random() * docks.length)] || null;
+  /** Free pallet position on the depalletizing line, preferring a robot that has nothing to pick. */
+  stationTarget() {
+    const free = this.freeSlots('station', false);
+    const starving = (sl) => (sl.cell?.slots.some((o) => o.pallet && o.boxesLeft > 0) ? 1 : 0);
+    free.sort((a, b) => starving(a) - starving(b) || Math.random() - 0.5);
+    return free[0] || null;
+  }
+
+  /** A rack pallet that still carries its carton. */
+  stationSource() {
+    const full = this.freeSlots('rack', true).filter((s) => s.sku !== 'EMPTY');
+    return full[Math.floor(Math.random() * full.length)] || null;
+  }
+
+  /** Where an empty pallet goes: the empty-pallet area, if it has room. */
+  emptiesTarget() {
+    const e = this.L.emptySlot;
+    return e && !e.reserved && e.stack.length < e.capacity ? e : null;
   }
 
   _autoTask() {
-    const rand = (arr) => arr[Math.floor(Math.random() * arr.length)];
-    const dockFull = this.freeSlots('dock', true);
-    const rackFull = this.freeSlots('rack', true);
-    const canPutaway = dockFull.length && this.freeSlots('rack', false).length;
-    const canPick = rackFull.length && this.freeSlots('dock', false).length;
-    if (canPutaway && (!canPick || Math.random() < 0.5)) {
-      this.add({ type: 'move', from: rand(dockFull), to: this.putawayTarget() });
-    } else if (canPick) {
-      this.add({ type: 'move', from: rand(rackFull), to: this.pickTarget() });
+    const e = this.L.emptySlot;
+    // a full stack of empty pallets is collected (e.g. by a truck)
+    if (e && !e.reserved && e.stack.length >= e.capacity) {
+      for (const p of e.stack) p.removeFromParent();
+      e.stack = [];
+      this.onLog(`${e.label}: stack of empty pallets collected`);
     }
+    // 1. take the empty pallet away from the robot
+    const empty = this.freeSlots('station', true).find((s) => s.boxesLeft === 0);
+    const to = empty && this.emptiesTarget();
+    if (to) return this.add({ type: 'move', from: empty, to });
+    // 2. bring a full pallet to the robot
+    const feedTo = this.stationTarget();
+    const feedFrom = feedTo && this.stationSource();
+    if (feedFrom) this.add({ type: 'move', from: feedFrom, to: feedTo });
   }
 }

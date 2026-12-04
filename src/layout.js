@@ -9,7 +9,7 @@ const pad = (n) => String(n).padStart(2, '0');
 
 /**
  * Builds the whole warehouse from warehouse.config.json:
- *   racks + shelf labels, dock spots, floor lanes (the forklift path graph),
+ *   racks + shelf labels, the depalletizing line's pallet positions, floor lanes (the forklift path graph),
  *   walls, signs and the initial inventory.
  *
  * Location code: <AISLE>-<BAY>-<LEVEL>, e.g. B-07-3.
@@ -26,12 +26,28 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const xFront = -W / 2 - cfg.crossAisleWidth / 2;
   const xBack = (n - 1) * W + W / 2 + cfg.crossAisleWidth / 2;
   const xDock = xFront - cfg.crossAisleWidth / 2 - 2.5;
-  const dockPalletX = xDock - 3.0;
-  const wallX = dockPalletX - 2.6;
+  // Front of the building: the depalletizing station. A pallet position on the forklift lane,
+  // a robot arm behind it, a conveyor along the wall to a CTU robot, and an empty-pallet area.
+  const st = cfg.station;
+  const palletX = xDock - 3.0;
+  const robotX = palletX - 1.7;
+  const convX = robotX - 1.6;
+  const wallX = st ? convX - 1.4 : palletX - 2.6;
   const aisleZ = (k) => k * pitch;
   const zMin = -rowOffset - D / 2 - 3;
-  const zMax = aisleZ(cfg.aisles.length - 1) + rowOffset + D / 2 + 3;
+  let zMax = aisleZ(cfg.aisles.length - 1) + rowOffset + D / 2 + 3;
   const xMax = xBack + 3;
+
+  // station geometry along the front lane (z): pallet position, conveyor flowing +Z, CTU beyond its end
+  const SEG = 2.0; // conveyor segment length (blender CONV_SEG)
+  const palZ = aisleZ(0) + 1.6;
+  const emptyZ = aisleZ(Math.min(2, cfg.aisles.length - 1)) + 1.6;
+  const convStartZ = palZ - 1.0;
+  const convLength = Math.ceil((st?.conveyorLength ?? 8) / SEG) * SEG;
+  const convEndZ = convStartZ + convLength;
+  const ctuPark = new THREE.Vector3(convX, 0, convEndZ + 0.77);
+  const outbound = new THREE.Vector3(convX, 0, ctuPark.z + 5);
+  if (st) zMax = Math.max(zMax, outbound.z + 2, emptyZ + 3);
 
   const root = new THREE.Group();
   root.name = 'Warehouse';
@@ -151,61 +167,100 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     }
   });
 
-  // ------------------------------------------------------------------ dock lane, dock spots, home
-  const dockLane = [];
+  // ------------------------------------------------------------------ front lane, pallet positions, home
   const home = graph.addNode('HOME', xDock, zMin + 1.6, { name: 'Charging station' });
-  dockLane.push(home);
-  let dockNo = 1;
-  const dockSlots = [];
+  const lane = []; // [z, node id] along the front lane, connected in z order
   cfg.aisles.forEach((A, k) => {
-    const zc = aisleZ(k);
-    for (const [dz, isJunction] of [[-1.6, false], [0, true], [1.6, false]]) {
-      const z = zc + dz;
-      if (isJunction) {
-        const j = graph.addNode(`J-${A}`, xDock, z, { name: `Dock lane ↔ aisle ${A}` });
-        graph.addEdge(j, `${A}-F`);
-        dockLane.push(j);
-        continue;
-      }
-      const label = `DOCK-${pad(dockNo++)}`;
-      const id = graph.addNode(`N-${label}`, xDock, z, { name: label });
-      dockLane.push(id);
-      const pos = new THREE.Vector3(dockPalletX, 0, z);
-      dockSlots.push(
-        addSlot(
-          {
-            kind: 'dock', label, node: id, yaw: -Math.PI / 2, height: 0,
-            approach: xDock - dockPalletX - FORK_CENTER, pos, rotY: -Math.PI / 2,
-          },
-          [1.1, 1.5, 1.3],
-          pos.clone().setY(0.76),
-          root,
-        ),
-      );
-      // painted spot outline + floor label
-      const hw = 0.75, hd = 0.7;
-      const c = [
-        new THREE.Vector3(pos.x - hw, 0, z - hd), new THREE.Vector3(pos.x + hw, 0, z - hd),
-        new THREE.Vector3(pos.x + hw, 0, z + hd), new THREE.Vector3(pos.x - hw, 0, z + hd),
-      ];
-      const outline = new THREE.Mesh(
-        ribbonGeometry([[c[0], c[1]], [c[1], c[2]], [c[2], c[3]], [c[3], c[0]]], 0.08, 0.006),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }),
-      );
-      root.add(outline);
-      const ft = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.6, 0.4),
-        new THREE.MeshBasicMaterial({ map: floorTextTexture(label, renderer, '#2a2f38'), transparent: true, depthWrite: false }),
-      );
-      const holder = new THREE.Group();
-      holder.position.set(pos.x - 1.15, 0.008, z);
-      holder.rotation.y = Math.PI / 2;
-      ft.rotation.x = -Math.PI / 2;
-      holder.add(ft);
-      labelGroup.add(holder);
-    }
+    const j = graph.addNode(`J-${A}`, xDock, aisleZ(k), { name: `Front lane ↔ aisle ${A}` });
+    graph.addEdge(j, `${A}-F`);
+    lane.push([aisleZ(k), j]);
   });
-  for (let i = 1; i < dockLane.length; i++) graph.addEdge(dockLane[i - 1], dockLane[i]);
+  const stationSlots = [];
+  let emptySlot = null;
+  if (st) {
+    // pallet position: the forklift sets a full pallet down here for the robot
+    const label = 'PAL-01';
+    const id = graph.addNode(`N-${label}`, xDock, palZ, { name: 'Robot pallet position' });
+    lane.push([palZ, id]);
+    const pos = new THREE.Vector3(palletX, 0, palZ);
+    const slot = addSlot(
+      {
+        kind: 'station', label, node: id, yaw: -Math.PI / 2, height: 0, robot: 'R1',
+        approach: xDock - palletX - FORK_CENTER, pos, rotY: -Math.PI / 2,
+      },
+      [1.1, 1.5, 1.3],
+      pos.clone().setY(0.76),
+      root,
+    );
+    slot.boxesLeft = 0;
+    stationSlots.push(slot);
+    paintSpot(pos, label, new THREE.Vector3(pos.x + 1.0, 0, palZ), Math.PI / 2, 0xffc400, '#ffc400');
+
+    // empty-pallet area: the forklift stacks empty pallets here
+    const eLabel = 'EMPTY-PAL';
+    const eid = graph.addNode(`N-${eLabel}`, xDock, emptyZ, { name: 'Empty pallet area' });
+    lane.push([emptyZ, eid]);
+    const epos = new THREE.Vector3(palletX, 0, emptyZ);
+    emptySlot = addSlot(
+      {
+        kind: 'empties', label: eLabel, node: eid, yaw: -Math.PI / 2, height: 0,
+        approach: xDock - palletX - FORK_CENTER, pos: epos, rotY: -Math.PI / 2,
+      },
+      [1.1, 1.5, 1.3],
+      epos.clone().setY(0.76),
+      root,
+    );
+    emptySlot.stack = [];
+    emptySlot.capacity = st.emptyStackMax ?? 10;
+    paintSpot(epos, 'EMPTY PALLETS', new THREE.Vector3(epos.x + 1.0, 0, emptyZ), Math.PI / 2, 0xffffff, '#e6e9ee');
+  }
+  lane.push([zMin + 1.6, home]);
+  lane.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < lane.length; i++) graph.addEdge(lane[i - 1][1], lane[i][1]);
+
+  /** Painted pallet-spot outline plus a floor label at textPos. */
+  function paintSpot(pos, label, textPos, textRot, color = 0xffffff, textColor = '#2a2f38') {
+    const hw = 0.75, hd = 0.7;
+    const c = [
+      new THREE.Vector3(pos.x - hw, 0, pos.z - hd), new THREE.Vector3(pos.x + hw, 0, pos.z - hd),
+      new THREE.Vector3(pos.x + hw, 0, pos.z + hd), new THREE.Vector3(pos.x - hw, 0, pos.z + hd),
+    ];
+    const outline = new THREE.Mesh(
+      ribbonGeometry([[c[0], c[1]], [c[1], c[2]], [c[2], c[3]], [c[3], c[0]]], 0.08, 0.006),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+    );
+    root.add(outline);
+    const ft = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.6, 0.4),
+      new THREE.MeshBasicMaterial({ map: floorTextTexture(label, renderer, textColor), transparent: true, depthWrite: false }),
+    );
+    const holder = new THREE.Group();
+    holder.position.set(textPos.x, 0.008, textPos.z);
+    holder.rotation.y = textRot;
+    ft.rotation.x = -Math.PI / 2;
+    holder.add(ft);
+    labelGroup.add(holder);
+  }
+
+  const station = st && {
+    cells: [{ name: 'R1', robot: { pos: new THREE.Vector3(robotX, 0, palZ), yaw: Math.PI / 2 }, slots: stationSlots }],
+    conveyor: { pos: new THREE.Vector3(convX, 0, convStartZ), yaw: 0, length: convLength, segment: SEG },
+    ctu: { park: ctuPark, yaw: Math.PI, route: [outbound] },
+    emptySlot,
+  };
+  if (st) {
+    // CTU route paint + floor text
+    const ctuMat = new THREE.MeshBasicMaterial({ color: 0x3ad7ff, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+    root.add(new THREE.Mesh(ribbonGeometry([[ctuPark, outbound]], 0.1, 0.005), ctuMat));
+    paintSpot(outbound, 'OUTBOUND', new THREE.Vector3(outbound.x + 1.0, 0, outbound.z), Math.PI / 2, 0x3ad7ff, '#3ad7ff');
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 1.6),
+      new THREE.MeshBasicMaterial({ map: signTexture('DEPAL', 'PALLET → ROBOT → CONVEYOR → CTU', renderer, { bg: '#7a2e00' }) }),
+    );
+    sign.position.set(wallX + 0.08, 5.6, (palZ + convEndZ) / 2);
+    sign.rotation.y = Math.PI / 2;
+    root.add(sign);
+  }
 
   // ------------------------------------------------------------------ building shell
   const floorTex = concreteTexture(renderer);
@@ -244,7 +299,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     }
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(1.6, 0.8),
-      new THREE.MeshBasicMaterial({ map: signTexture(`DOOR ${k + 1}`, 'SHIPPING / RECEIVING', renderer, { bg: '#1f2a36' }) }),
+      new THREE.MeshBasicMaterial({ map: signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }) }),
     );
     sign.position.set(wallX + 0.12, 4.4, aisleZ(k));
     sign.rotation.y = Math.PI / 2;
@@ -309,14 +364,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     slot.sku = sku;
   }
   for (const s of slots) {
-    const chance = s.kind === 'dock' ? 0.35 : cfg.occupancy;
+    const chance = s.kind === 'station' ? 1 : s.kind === 'empties' ? 0 : cfg.occupancy;
     if (Math.random() < chance) putPallet(s, makePallet(), randomSku());
   }
 
   return {
     graph, slots, slotByLabel, hitMeshes, hitMats, palletGroup, labelGroup, lanes,
     rackSlots: slots.filter((s) => s.kind === 'rack'),
-    dockSlots,
+    stationSlots,
+    emptySlot,
+    station,
     home: { node: home, yaw: Math.PI },
     putPallet,
     bounds: { xMin: wallX, xMax, zMin, zMax },

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-export function setupUI({ scene, camera, renderer, controls, layout, forklift, cfg }) {
+export function setupUI({ scene, camera, renderer, controls, layout, forklift, line, cfg }) {
   let dispatcher = null;
   let hovered = null;
   let selected = null;
@@ -107,6 +107,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
   // ---------------------------------------------------------------- selection panel
   function statusBadge(s) {
     if (s.reserved) return '<span class="badge res">RESERVED</span>';
+    if (s.kind === 'empties') return `<span class="badge empty">${s.stack.length}/${s.capacity} empty pallets</span>`;
+    if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
+    if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · 1 carton</span>`;
     if (s.pallet) return `<span class="badge full">${esc(s.sku)}</span>`;
     return '<span class="badge empty">EMPTY</span>';
   }
@@ -116,20 +119,24 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
     const s = selected;
     let html;
     if (!s) {
-      html = `<h2>Location</h2><p class="muted">Click a shelf or dock spot in the 3D view.</p>`;
+      html = `<h2>Location</h2><p class="muted">Click a shelf or pallet position in the 3D view.</p>`;
     } else {
       const desc =
         s.kind === 'rack'
           ? `<span>Aisle</span><span>${s.aisle}</span>
              <span>Bay</span><span>${String(s.bay).padStart(2, '0')} (${s.side === 'L' ? 'left / odd' : 'right / even'} side)</span>
              <span>Level</span><span>${s.level} — ${s.height.toFixed(2)} m</span>`
-          : `<span>Area</span><span>Shipping / receiving dock</span>`;
+          : s.kind === 'station'
+            ? `<span>Area</span><span>Robot pallet position (robot ${s.robot})</span>`
+            : `<span>Area</span><span>Empty pallet area (stack)</span>`;
       const busy = s.reserved;
       const btns = [];
       if (s.pallet && !busy) {
-        if (s.kind === 'rack') btns.push('<button class="primary" data-act="pick">Pick → dock</button>');
-        else btns.push('<button class="primary" data-act="putaway">Put away</button>');
-        btns.push('<button data-act="moveto">Move to…</button>');
+        if (s.kind === 'rack' && s.sku !== 'EMPTY' && dispatcher?.stationTarget()) {
+          btns.push('<button class="primary" data-act="feed">→ Robot (PAL-01)</button>');
+        }
+        if (s.kind === 'station' && !s.boxesLeft) btns.push('<button class="primary" data-act="empties">Empty → EMPTY-PAL</button>');
+        if (s.kind !== 'station' || !s.boxesLeft) btns.push('<button data-act="moveto">Move to…</button>');
       }
       btns.push('<button data-act="goto">Drive here</button>', '<button data-act="focus">Zoom</button>');
       html = `<h2>Location</h2>
@@ -148,12 +155,15 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
     if (!act || !selected) return;
     const s = selected;
     let err = null;
-    if (act === 'pick') {
-      const to = dispatcher.pickTarget();
-      err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'No free dock spot';
-    } else if (act === 'putaway') {
+    if (act === 'putaway') {
       const to = dispatcher.putawayTarget();
       err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'No free rack location';
+    } else if (act === 'empties') {
+      const to = dispatcher.emptiesTarget();
+      err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'Empty pallet area is full or busy';
+    } else if (act === 'feed') {
+      const to = dispatcher.stationTarget();
+      err = to ? dispatcher.add({ type: 'move', from: s, to }) : 'Robot pallet position is not free';
     } else if (act === 'moveto') {
       setMoveSource(s);
     } else if (act === 'goto') {
@@ -200,6 +210,30 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
   };
   $('btn-overview').onclick = () => {
     if (overview) flyTo(overview.pos, overview.target);
+  };
+  if (!line) $('station-section').hidden = true;
+  $('btn-feed').onclick = () => {
+    const to = dispatcher.stationTarget();
+    const from = to && dispatcher.stationSource();
+    const err = !to ? 'Robot pallet position is not free' : !from ? 'No full pallet in the racks' : dispatcher.add({ type: 'move', from, to });
+    if (err) ui.log(err);
+  };
+  $('btn-ctu-hold').onclick = () => {
+    line.ctu.hold = !line.ctu.hold;
+    toggle('btn-ctu-hold', line.ctu.hold);
+    ui.log(`CTU ${line.ctu.hold ? 'on hold: cartons back up on the conveyor' : 'released'}`);
+  };
+  let lineView = 0; // alternates: robots, conveyor end + CTU
+  $('btn-station-view').onclick = () => {
+    if (lineView++ % 2 === 0) {
+      const c = line.cells[0].robot.root.position;
+      const target = new THREE.Vector3(c.x - 0.8, 0.8, c.z + 2);
+      flyTo(target.clone().add(new THREE.Vector3(8.5, 6, -7)), target);
+    } else {
+      const p = line.ctu.park;
+      const target = new THREE.Vector3(p.x + 1.5, 1.0, p.z - 0.5);
+      flyTo(target.clone().add(new THREE.Vector3(6.5, 4, -5.5)), target);
+    }
   };
   $('tasks').addEventListener('click', (e) => {
     const id = Number(e.target.dataset?.cancel);
@@ -265,9 +299,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
 
     const rack = layout.rackSlots;
     const used = rack.filter((s) => s.pallet).length;
-    const dockUsed = layout.dockSlots.filter((s) => s.pallet).length;
+    const palUsed = layout.stationSlots.filter((s) => s.pallet).length;
     $('inventory').textContent =
-      `${cfg.aisles.length} aisles · ${rack.length} rack locations · ${used} occupied (${Math.round((used / rack.length) * 100)}%) · dock ${dockUsed}/${layout.dockSlots.length}`;
+      `${cfg.aisles.length} aisles · ${rack.length} rack locations · ${used} occupied (${Math.round((used / rack.length) * 100)}%) · pallet positions ${palUsed}/${layout.stationSlots.length}`;
 
     const node = layout.graph.get(forklift.node);
     $('status').innerHTML = `
@@ -278,6 +312,31 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
         <span>Forks</span><span>${forklift.lift.toFixed(2)} m</span>
         <span>Driven</span><span>${forklift.odometer.toFixed(0)} m · ${dispatcher.completed} tasks done</span>
       </div>`;
+
+    if (line) {
+      const fill = Math.min(1, line.boxes.length / line.capacity);
+      const ctu = line.ctu;
+      const c = line.cells[0];
+      const sl = c.slots[0];
+      const e = layout.emptySlot;
+      const incoming = [dispatcher.active, ...dispatcher.tasks].some((t) => t?.to === sl);
+      const pal = sl.pallet
+        ? statusBadge(sl)
+        : incoming ? '<span class="badge res">PALLET INCOMING</span>'
+        : forklift.load && sl.reserved ? '<span class="badge res">EMPTY LEAVING</span>' : '—';
+      const ctuHere = ctu.atPark && !ctu.hold;
+      $('station').innerHTML = `
+        <div class="state">Robot: ${esc(line.cellState(c))}</div>
+        <div class="kv">
+          <span>${sl.label}</span><span>${pal}</span>
+          <span>Conveyor</span><span>${line.boxes.length} cartons · ${line.running ? 'moving' : 'stopped'}
+            <div class="bar"><i style="width:${Math.round(fill * 100)}%"></i></div></span>
+          <span>CTU</span><span>${ctuHere ? '<span class="badge full">AT CONVEYOR END</span>' : '<span class="badge res">AWAY</span>'}
+            <br>${esc(ctu.state)}<br>shelves ${ctu.stored}/${ctu.shelves.length} · ${ctu.delivered} delivered</span>
+          <span>Empties</span><span>${e ? statusBadge(e) : '—'}</span>
+          <span>Total</span><span>${line.picked} cartons depalletized</span>
+        </div>`;
+    }
 
     const items = [];
     if (dispatcher.active) items.push(`<li class="active">▶ ${esc(dispatcher.active.text)}</li>`);
@@ -294,6 +353,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, c
     // URL options, e.g. ?auto&speed=3
     const q = new URLSearchParams(location.search);
     if (q.has('auto')) $('btn-auto').click();
+    if (q.has('station') && line) setTimeout(() => $('btn-station-view').click());
+    if (q.has('ctu') && line) setTimeout(() => ($('btn-station-view').click(), fly && (fly.k = 1), $('btn-station-view').click()));
     const focus = layout.slotByLabel.get((q.get('focus') || '').toUpperCase());
     if (focus) setTimeout(() => (select(focus), focusSlot(focus, true)));
     if (q.has('speed')) {

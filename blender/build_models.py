@@ -6,8 +6,11 @@ Run headless (or use `npm run models`):
 
 Outputs:
     public/models/rack_bay.glb   one pallet-rack bay (uprights, beams, decks)
-    public/models/pallet.glb     pallet + boxed load ("Pallet", "Load" nodes)
+    public/models/pallet.glb     pallet + one carton ("Pallet", "Load" nodes)
     public/models/forklift.glb   forklift with animatable parts
+    public/models/robot_arm.glb  6-axis robot arm with claw gripper (joints A1..A6, jaws JawA/JawB)
+    public/models/conveyor.glb   2 m belt-conveyor segment (tiled along the line in Three.js)
+    public/models/ctu.glb        CTU robot: chassis + 5 shelves ("CTU") and a lifting handler ("Lift")
     blender/source/*.blend       editable Blender files
 
 Conventions (the Three.js code relies on these):
@@ -186,15 +189,14 @@ def build_pallet():
         parts.append(box((PW, 0.1, 0.022), (0, y, 0.133), wood))
     join(parts, "Pallet")
 
-    load = []
+    # one carton per pallet (size shared with CARTON in src/station.js)
     base = 0.144
-    bw, bd, bh = 0.57, 0.48, 0.47
-    for layer in range(2):
-        for ix in (-1, 1):
-            for iy in (-1, 1):
-                cx, cy, cz = ix * (bw / 2 + 0.01), iy * (bd / 2 + 0.01), base + bh / 2 + layer * (bh + 0.01)
-                load.append(box((bw, bd, bh), (cx, cy, cz), card))
-                load.append(box((bw + 0.004, 0.06, bh + 0.004), (cx, cy, cz), tape))
+    bw, bd, bh = 0.6, 0.45, 0.5
+    load = [
+        box((bw, bd, bh), (0, 0, base + bh / 2), card),
+        box((bw + 0.004, 0.06, bh + 0.004), (0, 0, base + bh / 2), tape),
+        box((0.06, bd + 0.004, bh + 0.004), (0, 0, base + bh / 2), tape),
+    ]
     join(load, "Load", origin=(0, 0, base))
     export("pallet")
 
@@ -274,8 +276,200 @@ def build_forklift():
     export("forklift")
 
 
+def set_parent(child, parent):
+    """Parent while keeping the child's world transform (glTF exports it as a node hierarchy)."""
+    bpy.context.view_layer.update()
+    child.parent = parent
+    child.matrix_parent_inverse = parent.matrix_world.inverted()
+
+
+def sphere(radius, loc, material):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=radius, location=loc)
+    o = bpy.context.active_object
+    o.data.materials.append(material)
+    smooth(o)
+    return o
+
+
+# --------------------------------------------------------------------------- robot arm
+# Dimensions shared with src/station.js (ROBOT). Blender: front = -Y, so the arm reaches toward -Y
+# in its rest pose: lower arm vertical, forearm horizontal, tool pointing straight down.
+R_SH, R_SA, R_L2, R_L3, R_TOOL = 1.0, 0.35, 1.2, 1.3, 0.30
+
+
+def build_robot():
+    """Industrial 6-axis arm with a claw gripper (two jaws that clamp the carton).
+
+    Node hierarchy (each origin sits on its joint axis):
+        RobotBase > A1 (turns about vertical) > A2 (shoulder, X) > A3 (elbow, X)
+                  > A5 (wrist pitch, X) > A6 (flange, vertical) > GripLED, JawA, JawB (claw)
+    """
+    reset()
+    orange = mat("RobotOrange", (1.0, 0.2, 0.0), 0.15, 0.35)
+    black = mat("RobotBlack", (0.02, 0.02, 0.022), 0.3, 0.5)
+    grey = mat("RobotMotor", (0.35, 0.36, 0.38), 0.8, 0.35)
+    teal = mat("BaseRing", (0.0, 0.5, 0.55), 0.2, 0.4, emit=0.5)
+    rubber = mat("GripPad", (0.01, 0.01, 0.01), 0.0, 0.8)
+    led = mat("GripLED", (0.1, 1.0, 0.3), 0.0, 0.3, emit=1.0)
+
+    sh, sa, l2, l3, tool = R_SH, R_SA, R_L2, R_L3, R_TOOL
+    p2 = (0, -sa, sh)
+    p3 = (0, -sa, sh + l2)
+    p5 = (0, -sa - l3, sh + l2)
+    wz = sh + l2
+
+    base = join([
+        box((1.1, 1.1, 0.06), (0, 0, 0.03), black),
+        cyl(0.62, 0.05, (0, 0, 0.085), teal, verts=48),
+        cyl(0.48, 0.05, (0, 0, 0.13), black, verts=48),
+        cyl(0.42, 0.28, (0, 0, 0.29), orange, verts=40),
+    ], "RobotBase")
+
+    a1 = join([
+        cyl(0.40, 0.14, (0, 0, 0.50), orange, verts=40),
+        box((0.62, 0.70, 0.36), (0, -0.12, 0.72), orange),
+        cyl(0.27, 0.56, p2, orange, axis="X", verts=32),
+        cyl(0.11, 0.32, (0, 0.27, 0.80), grey),
+        box((0.66, 0.06, 0.06), (0, 0.23, 0.56), black),
+    ], "A1")
+
+    a2 = join([
+        box((0.34, 0.38, l2), (0, -sa, sh + l2 / 2), orange),
+        cyl(0.25, 0.40, p2, orange, axis="X", verts=32),
+        cyl(0.21, 0.42, p3, orange, axis="X", verts=32),
+        cyl(0.15, 0.18, (0.37, -sa, sh), grey, axis="X"),
+        box((0.36, 0.05, l2 * 0.6), (0, -sa + 0.2, sh + l2 / 2), black),
+    ], "A2", origin=p2)
+
+    a3 = [
+        box((0.44, 0.62, 0.40), (0, -sa + 0.12, wz), orange),
+        box((0.26, 0.85, 0.26), (0, -sa - 0.675, wz), orange),
+        cyl(0.12, 0.4, (0, -sa - 0.45, wz), orange, axis="Y"),
+    ]
+    for x in (-0.12, 0.0, 0.12):
+        a3.append(cyl(0.065, 0.30, (x, 0.12, wz + 0.05), grey, axis="Y"))
+    for sx in (-1, 1):
+        a3.append(box((0.04, 0.26, 0.24), (sx * 0.13, -sa - l3 + 0.07, wz), orange))
+    a3 = join(a3, "A3", origin=p3)
+
+    a5 = join([
+        cyl(0.10, 0.22, p5, orange, axis="X"),
+        box((0.20, 0.20, 0.12), (0, -sa - l3, wz - 0.08), orange),
+    ], "A5", origin=p5)
+
+    # claw gripper: a cross beam on the flange, two jaws (each with two fingers) that slide
+    # along Blender Y (Three.js Z) and close on the carton's sides. Jaw origins sit on the A6 axis;
+    # src/station.js moves them to +/- the jaw opening.
+    tip = wz - tool
+    a6 = [
+        cyl(0.075, 0.05, (0, -sa - l3, wz - 0.165), grey),
+        cyl(0.045, 0.06, (0, -sa - l3, wz - 0.215), grey),
+        box((0.46, 0.20, 0.04), (0, -sa - l3, tip + 0.045), black),
+        box((0.06, 0.74, 0.05), (0, -sa - l3, tip + 0.04), grey),  # jaw rail
+    ]
+    a6 = join(a6, "A6", origin=p5)
+    lamp = join([box((0.05, 0.05, 0.025), (0.19, -sa - l3 + 0.06, tip + 0.078), led)], "GripLED")
+    jaws = []
+    for name in ("JawA", "JawB"):
+        parts = [box((0.46, 0.05, 0.06), (0, -sa - l3, tip + 0.03), orange)]  # slider
+        for x in (-0.17, 0.17):
+            parts.append(box((0.06, 0.024, 0.24), (x, -sa - l3, tip - 0.09), black))  # finger
+            parts.append(box((0.07, 0.03, 0.03), (x, -sa - l3, tip - 0.2), rubber))  # finger pad
+        jaws.append(join(parts, name, origin=p5))
+
+    set_parent(a1, base)
+    set_parent(a2, a1)
+    set_parent(a3, a2)
+    set_parent(a5, a3)
+    set_parent(a6, a5)
+    set_parent(lamp, a6)
+    for j in jaws:
+        set_parent(j, a6)
+    export("robot_arm")
+
+
+# --------------------------------------------------------------------------- conveyor
+CONV_SEG = 2.0  # segment length; Three.js tiles segments into one line (src/station.js)
+
+
+def build_conveyor():
+    """One 2 m belt-conveyor segment running from its origin toward -Y (Three.js +Z)."""
+    reset()
+    H = CFG.get("station", {}).get("conveyorHeight", 0.75)
+    L = CONV_SEG
+    belt = mat("Belt", (0.62, 0.48, 0.28), 0.0, 0.8)
+    alu = mat("ConveyorFrame", (0.6, 0.62, 0.65), 0.85, 0.35)
+    dark = mat("ConveyorDark", (0.05, 0.05, 0.06), 0.4, 0.6)
+
+    parts = [box((0.64, L, 0.03), (0, -L / 2, H - 0.015), belt)]
+    for sx in (-1, 1):
+        parts.append(box((0.05, L, 0.16), (sx * 0.345, -L / 2, H - 0.07), alu))  # side frame
+        parts.append(box((0.025, L, 0.025), (sx * 0.37, -L / 2, H + 0.09), alu))  # guide rail
+        for y in (-0.5, -1.5):
+            parts.append(box((0.02, 0.02, 0.1), (sx * 0.37, y, H + 0.04), alu))
+        parts.append(box((0.05, 0.05, H - 0.15), (sx * 0.33, -L / 2, (H - 0.15) / 2), alu))  # leg
+        parts.append(box((0.12, 0.12, 0.015), (sx * 0.33, -L / 2, 0.0075), dark))
+    parts.append(box((0.62, 0.04, 0.04), (0, -L / 2, 0.2), alu))
+    parts.append(box((0.62, 0.03, 0.03), (0, -0.02, H - 0.12), dark))  # joint between segments
+    join(parts, "Conveyor")
+    export("conveyor")
+
+
+# --------------------------------------------------------------------------- CTU robot
+# Shared with src/ctu.js (CTU_DIM). Three.js front (+Z) = Blender -Y: the handler is at the front,
+# the storage shelves behind the mast.
+CTU_SHELVES = [0.42, 1.0, 1.58, 2.16, 2.74]  # shelf top heights
+CTU_TRAY = 0.75  # handler tray top when Lift is at 0 (= conveyor height)
+
+
+def build_ctu():
+    """Case-handling (CTU) mobile robot: takes cartons with its lifting handler, stores them on 5 shelves."""
+    reset()
+    body = mat("CTUBody", (0.02, 0.07, 0.2), 0.3, 0.4)
+    white = mat("CTUWhite", (0.8, 0.82, 0.85), 0.2, 0.4)
+    dark = mat("CTUDark", (0.03, 0.03, 0.035), 0.5, 0.5)
+    tray_m = mat("CTUTray", (0.5, 0.52, 0.55), 0.8, 0.35)
+    light = mat("CTULight", (0.0, 0.6, 1.0), 0.0, 0.3, emit=3.0)
+    rubber = mat("CTUTyre", (0.015, 0.015, 0.015), 0.0, 0.9)
+
+    top = CTU_SHELVES[-1] + 0.6
+    parts = [
+        box((0.86, 1.62, 0.28), (0, 0, 0.2), body),
+        box((0.9, 0.06, 0.12), (0, -0.82, 0.14), dark),  # bumpers
+        box((0.9, 0.06, 0.12), (0, 0.82, 0.14), dark),
+        box((0.6, 0.02, 0.04), (0, -0.852, 0.26), light),  # light strips
+        box((0.6, 0.02, 0.04), (0, 0.852, 0.26), light),
+    ]
+    for sx in (-1, 1):
+        for y in (-0.55, 0.55):
+            parts.append(cyl(0.07, 0.05, (sx * 0.4, y, 0.07), rubber, axis="X"))
+        parts.append(box((0.06, 0.08, top - 0.34), (sx * 0.43, -0.02, 0.34 + (top - 0.34) / 2), white))  # mast
+        parts.append(box((0.05, 0.05, top - 0.34), (sx * 0.4, 0.74, 0.34 + (top - 0.34) / 2), white))  # back posts
+        parts.append(box((0.02, 0.7, 0.025), (sx * 0.4, 0.37, top - 0.02), white))
+        for h in CTU_SHELVES:
+            parts.append(box((0.02, 0.7, 0.06), (sx * 0.38, 0.38, h + 0.02), white))  # shelf side rails
+    parts.append(box((0.92, 0.1, 0.1), (0, -0.02, top), white))
+    parts.append(box((0.8, 0.05, 0.04), (0, 0.74, top - 0.02), white))
+    for h in CTU_SHELVES:
+        parts.append(box((0.74, 0.68, 0.02), (0, 0.38, h - 0.01), tray_m))
+    parts.append(cyl(0.05, 0.08, (0, 0.6, top + 0.08), light))  # beacon
+    ctu = join(parts, "CTU")
+
+    y0 = CTU_TRAY
+    lift = [box((0.7, 0.68, 0.025), (0, -0.42, y0 - 0.0125), tray_m)]
+    for sx in (-1, 1):
+        lift.append(box((0.03, 0.68, 0.1), (sx * 0.36, -0.42, y0 + 0.04), dark))  # tray side rails
+        lift.append(box((0.06, 0.22, 0.3), (sx * 0.39, -0.12, y0 + 0.05), white))  # carriage brackets
+    lift = join(lift, "Lift")
+    set_parent(lift, ctu)
+    export("ctu")
+
+
 if __name__ == "__main__":
     build_rack()
     build_pallet()
     build_forklift()
+    build_robot()
+    build_conveyor()
+    build_ctu()
     print("[models] done ->", OUT)

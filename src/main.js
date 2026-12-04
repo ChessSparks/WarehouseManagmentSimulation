@@ -6,6 +6,7 @@ import cfg from '../warehouse.config.json';
 import { buildWarehouse } from './layout.js';
 import { Forklift } from './forklift.js';
 import { Dispatcher } from './dispatcher.js';
+import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
 
 async function main() {
@@ -44,9 +45,11 @@ async function main() {
       });
       return g.scene;
     });
-  let rack, pallet, forkliftModel;
+  let rack, pallet, forkliftModel, robot, conveyor, ctu;
   try {
-    [rack, pallet, forkliftModel] = await Promise.all(['rack_bay', 'pallet', 'forklift'].map(load));
+    [rack, pallet, forkliftModel, robot, conveyor, ctu] = await Promise.all(
+      ['rack_bay', 'pallet', 'forklift', 'robot_arm', 'conveyor', 'ctu'].map(load),
+    );
   } catch (e) {
     document.getElementById('loading').innerHTML =
       'Could not load the Blender models.<br>Run <code>npm run models</code> to export them, then reload.';
@@ -75,8 +78,14 @@ async function main() {
   forklift.setLift(cfg.forklift.travelHeight);
   scene.add(forklift.root);
 
-  const ui = setupUI({ scene, camera, renderer, controls, layout, forklift, cfg });
-  const dispatcher = new Dispatcher({ forklift, layout, scene, onLog: ui.log });
+  let ui = null;
+  const log = (msg) => ui?.log(msg);
+  const line = layout.station
+    ? new DepalletizingLine({ scene, layout, models: { robot, conveyor, ctu }, cfg: cfg.station, onLog: log })
+    : null;
+
+  ui = setupUI({ scene, camera, renderer, controls, layout, forklift, line, cfg });
+  const dispatcher = new Dispatcher({ forklift, layout, scene, line, onLog: ui.log });
   ui.attach(dispatcher);
 
   camera.position.set(bounds.xMin - 6, 26, center.z + 30);
@@ -101,6 +110,7 @@ async function main() {
     for (let i = 0; i < steps; i++) {
       dispatcher.update();
       forklift.update(dt / steps);
+      line?.update(dt / steps);
     }
     ui.update(real);
     controls.update();

@@ -41,7 +41,11 @@ button:disabled { opacity: 0.4; cursor: default; }
 .badge.empty { background: #3a4250; }
 .badge.res { background: #8a5a00; }
 
-#status .state { font-weight: 600; color: #ffd23f; }
+#status .state, #station .state { font-weight: 600; color: #ffd23f; }
+#station .kv { grid-template-columns: 78px 1fr; }
+#station .legend { margin: 0; font-size: 11px; }
+.bar { height: 5px; background: #2a313c; border-radius: 3px; margin-top: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: #ff7a1a; }
 .slider { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: #9aa4b2; }
 .slider input { flex: 1; }
 
