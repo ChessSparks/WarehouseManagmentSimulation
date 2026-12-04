@@ -298,15 +298,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     const P = (px, py) => new THREE.Vector3(pX0 + px * sx, 0, zTop + (py - 30) * sz);
     const spotW = 82 * sx, spotD = 126 * sz;
 
-    // AMR lanes: door → main lane (between the operators and the right column) → locations
-    const laneX = 355;
+    // AMR lanes: door → main lane (along the wall, beyond the right column of racks, so the AMR
+    // stays away from the operators and never crosses a rack) → locations
+    const laneX = 470;
     const H = amrGraph.addNode('AMR-H', amrSpot.x, handZ, { name: 'CTU handover' });
     const dp = P(540, 0);
     const door = amrGraph.addNode('P-DOOR', dp.x, handZ, { name: 'Production door' });
     amrGraph.addEdge(H, door);
     const incoming = [
       // [plan x, plan y, lane node x] of each incoming rack (Dolazni rack)
-      [461, 166, laneX], [461, 305, laneX], [461, 443, laneX], [461, 581, laneX], [126, 577, 250],
+      [370, 166, laneX], [370, 305, laneX], [370, 443, laneX], [370, 581, laneX], [126, 577, 250],
     ];
     const laneNodes = [];
     incoming.forEach(([px, py, nx], i) => {
@@ -320,7 +321,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
           kind: 'prod', label, node: id, graph: amrGraph, pos,
           yaw: pos.x > np.x ? Math.PI / 2 : -Math.PI / 2, // AMR heading when driving in
           approach: Math.abs(pos.x - np.x),
-          face: P(px > 300 ? 395 : 160, py), // where an operator stands to take cartons
+          face: P(px > 300 ? 335 : 160, py), // where an operator stands to take cartons
           walkway: px > 300 ? 310 : 190,
         },
         [0.95, 2.1, 1.4],
@@ -339,16 +340,26 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     }
     laneNodes.sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < laneNodes.length; i++) amrGraph.addEdge(laneNodes[i - 1][1], laneNodes[i][1]);
-    const bottom = laneNodes[laneNodes.length - 1][1];
     amrGraph.addEdge(door, junction);
-    amrGraph.addEdge(bottom, 'P-IN-05');
+    // bottom lane to IN-05: below the last rack on the right (with a rack on top, carried
+    // lengthwise, the AMR clears it), then up the left side to IN-05
+    const last = prodSlots[prodSlots.length - 2];
+    const bz = last.pos.z + 1.05 + 0.475 + 0.13;
+    const p5 = amrGraph.get('P-IN-05').pos;
+    const x5 = p5.x;
+    const b1 = amrGraph.addNode('P-BOTTOM', lx, bz, { name: 'Bottom of the lane' });
+    const b2 = amrGraph.addNode('P-BOTTOM-W', x5, bz, { name: 'Bottom lane at IN-05' });
+    amrGraph.addEdge(laneNodes[laneNodes.length - 1][1], b1);
+    amrGraph.addEdge(b1, b2);
+    amrGraph.addEdge(b2, 'P-IN-05');
     // the AMR's corridor: operators only step into it when the AMR is not working close by
-    const z0 = laneNodes[0][0] - 1, bz = amrGraph.get(bottom).pos.z, x5 = amrGraph.get('P-IN-05').pos.x;
+    const z0 = laneNodes[0][0] - 1;
     parkLimitZ = bz - 1.0 - 1.2; // a parked trolley must stay out of the AMR's bottom lane
     inCorridor = (p) =>
       (Math.abs(p.x - lx) < 0.9 && p.z > z0 && p.z < bz + 1) || // main lane
       (Math.abs(p.z - handZ) < 1.0 && p.x > lx - 0.9 && p.x < wallX) || // to the door
-      (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9); // bottom lane to IN-05
+      (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9) || // bottom lane
+      (Math.abs(p.x - x5) < 0.9 && p.z > p5.z - 1 && p.z < bz + 1); // up to IN-05
 
     // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle;
     // both operators commission at all three, taking the next free one in turn
