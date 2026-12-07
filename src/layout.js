@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Graph, ribbonGeometry } from './pathfinding.js';
+import { asrsGeometry } from './asrs.js';
 import { slotLabelTexture, signTexture, floorTextTexture, concreteTexture } from './labels.js';
 
 /** Distance from the forklift origin to the centre of its fork tines (see blender/build_models.py). */
@@ -480,6 +481,9 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   }
   addFloor(wallX, xMax, zMin, zMax);
   if (pc) addFloor(pX0, wallX, zTop, zBot);
+  // the automated high-bay warehouse (AS/RS) beside the rack hall, sharing its -Z wall (asrs.js)
+  const asrs = cfg.asrs === false ? null : asrsGeometry({ x0: wallX, x1: xMax, z0: zMin - (cfg.asrs?.width ?? 19), z1: zMin, rackX0: -W / 2, rackX1: (n - 1) * W + W / 2, ...(cfg.asrs ?? {}) });
+  if (asrs) addFloor(asrs.x0, asrs.x1, asrs.z0, asrs.z1);
 
   // Walls face inward only, so the camera can look in from outside. The wall shared by the two
   // halls has real openings at the production doors (every door into the production hall) and
@@ -506,10 +510,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     shape.closePath();
     for (const hl of holes) {
       const p = new THREE.Path();
-      p.moveTo(hl.c - hl.w / 2, 0.001);
+      const y0 = hl.y0 ?? 0.001;
+      p.moveTo(hl.c - hl.w / 2, y0);
       p.lineTo(hl.c - hl.w / 2, hl.h);
       p.lineTo(hl.c + hl.w / 2, hl.h);
-      p.lineTo(hl.c + hl.w / 2, 0.001);
+      p.lineTo(hl.c + hl.w / 2, y0);
       p.closePath();
       shape.holes.push(p);
     }
@@ -517,24 +522,32 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     m.receiveShadow = true;
     return m;
   }
-  /** A hall; shared: its sides shared with another hall (drawn only from inside, door openings in X walls). */
+  /**
+   * A hall; shared: its sides shared with another hall (drawn only from inside, with the door
+   * openings into the production hall in its X walls). extraHoles: more openings per side, in
+   * world coordinates along the wall ({ at, w, h, y0 }).
+   */
   function room(x0, x1, z0, z1, shared = [], extraHoles = {}) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
-    const box = { x0, x1, z0, z1 };
+    const box = { x0, x1, z0, z1, gaps: {} };
     rooms.push(box);
     // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
-    const hole = (side) =>
-      shared.includes(side) && pc
-        ? doorHoles
-            .filter((d) => d.z - d.w / 2 > z0 && d.z + d.w / 2 < z1)
-            .map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h }))
-            .concat(extraHoles[side] ?? [])
-        : (extraHoles[side] ?? []);
+    const local = { minX: (a) => zc - a, maxX: (a) => a - zc, minZ: (a) => a - xc, maxZ: (a) => xc - a };
+    const hole = (side) => {
+      const extra = (extraHoles[side] ?? []).map((d) => ({ ...d, c: local[side](d.at) }));
+      // plinth gaps (environment.js) at openings down to the floor or nearly
+      box.gaps[side] = (extraHoles[side] ?? []).map((d) => [d.at - d.w / 2 - 0.15, d.at + d.w / 2 + 0.15]);
+      if (!(shared.includes(side) && pc && (side === 'minX' || side === 'maxX'))) return extra;
+      return doorHoles
+        .filter((d) => d.z - d.w / 2 > z0 && d.z + d.w / 2 < z1)
+        .map((d) => ({ c: local[side](d.z), w: d.w, h: d.h }))
+        .concat(extra);
+    };
     const walls = [
       [wallMesh(z1 - z0, hole('minX')), [x0, zc], Math.PI / 2, 'minX'],
       [wallMesh(z1 - z0, hole('maxX')), [x1, zc], -Math.PI / 2, 'maxX'],
-      [wallMesh(x1 - x0, []), [xc, z0], 0, 'minZ'],
-      [wallMesh(x1 - x0, []), [xc, z1], Math.PI, 'maxZ'],
+      [wallMesh(x1 - x0, hole('minZ')), [xc, z0], 0, 'minZ'],
+      [wallMesh(x1 - x0, hole('maxZ')), [xc, z1], Math.PI, 'maxZ'],
     ];
     for (const [m, [x, z], ry, side] of walls) {
       m.position.set(x, 0, z);
@@ -546,12 +559,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(xc, roomH, zc);
     root.add(ceil);
+    return box;
   }
   // dock doors in the back wall (+X), one per truck bay
   const dockZ = [];
   for (let z = zMin + 3; z < zMax - 2; z += 4.2) dockZ.push(z);
-  const zcR = (zMin + zMax) / 2;
-  room(wallX, xMax, zMin, zMax, pc ? ['minX'] : [], { maxX: dockZ.map((z) => ({ c: z - zcR, w: 3.0, h: 4.4 })) });
+  room(wallX, xMax, zMin, zMax, [...(pc ? ['minX'] : []), ...(asrs ? ['minZ'] : [])], {
+    maxX: dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })),
+  });
+  // the AS/RS: no openings (it runs on its own)
+  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, ['maxZ']);
   if (pc) room(pX0, wallX, zTop, zBot, annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']);
   const storeSlots = [];
   if (annexDoor >= 0) {
@@ -726,6 +743,15 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       }
     }
   }
+  if (asrs) {
+    for (let x = asrs.x0 + 3; x < asrs.x1 - 1; x += 6) {
+      for (const z of asrs.aisleZ) {
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.06, 0.25), lampMat);
+        lamp.position.set(x, roomH - 0.4, z);
+        root.add(lamp);
+      }
+    }
+  }
   for (let x = xMin + 4; x < xMax - 2; x += 6) {
     if (Math.abs(x - wallX) < 1) continue;
     const zs = x < wallX ? [zTop + 3, (zTop + zBot) / 2, zBot - 3] : cfg.aisles.map((_, k) => aisleZ(k));
@@ -824,15 +850,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     },
     updateWalls,
     // the building shell, for the surroundings and the hall details (environment.js)
-    shell: { wallX, roomH, rooms, dockZ, shipX: xBack + 3, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
+    asrs, // the automated high-bay warehouse's geometry (asrs.js), or null
+    shell: { wallX, roomH, rooms, dockZ, asrs, shipX: xBack + 3, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
     home: { node: home, yaw: Math.PI },
     putPallet,
-    bounds: { xMin, xMax, zMin, zMax },
+    bounds: { xMin, xMax, zMin: asrs ? asrs.z0 : zMin, zMax },
     // rack-area geometry for the people on foot (pallet jack operator, picker)
     geo: {
       xDock, xFront, xBack, palletX, rowOffset, aisleWidth: AW,
       aisles: cfg.aisles.map((A, k) => ({ A, z: aisleZ(k) })),
     },
-    center: new THREE.Vector3((xMax + xMin) / 2, 0, (zMax + zMin) / 2),
+    center: new THREE.Vector3((xMax + xMin) / 2, 0, (zMax + (asrs ? asrs.z0 : zMin)) / 2),
   };
 }

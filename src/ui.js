@@ -529,6 +529,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       controls.target.copy(target);
     } else flyTo(pos, target);
   }
+  ui.flyTo = (pos, target) => flyTo(pos, target);
   ui.saveOverview = () => (overview = { pos: camera.position.clone(), target: controls.target.clone() });
 
   // ---------------------------------------------------------------- per-frame

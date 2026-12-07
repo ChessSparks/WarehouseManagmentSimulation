@@ -349,7 +349,7 @@ export function buildEnvironment(scene, layout, renderer) {
     if (loading) loadBay = { truck: t, z, rearX: RX, floor: 1.25, stageX: xMax - 8.0, parkX: xMax - 5.0 };
   });
   // the shipping area's edge: a yellow line along the back cross aisle, and its name
-  line(shipX, zMin + 0.3, shipX, zMax - 0.3, 0.12, yellowPaint, INSIDE);
+  line(shipX, rooms[0].z0 + 0.3, shipX, rooms[0].z1 - 0.3, 0.12, yellowPaint, INSIDE);
   const floorText = (text, color, x, z, rot, w = 2.6) => {
     const m = new THREE.Mesh(
       new THREE.PlaneGeometry(w, w * 0.19),
@@ -369,7 +369,7 @@ export function buildEnvironment(scene, layout, renderer) {
     m.position.set(x, INSIDE + 0.002, z);
     root.add(m);
   };
-  floorText('SHIPPING', '#f2c200', shipX + 0.6, zMin + 3, Math.PI / 2, 3.2);
+  floorText('SHIPPING', '#f2c200', shipX + 0.6, rooms[0].z0 + 3, Math.PI / 2, 3.2);
   if (loadBay) {
     // the loading area inside, in front of the trailer: long enough for a truckload of 10 pallets
     // in a row (yardloading.js)
@@ -591,10 +591,11 @@ export function buildEnvironment(scene, layout, renderer) {
   const doorGaps = doorZ.map((z) => [z - 1.85, z + 1.85]);
   for (const r of rooms) {
     const shared = (x) => Math.abs(x - wallX) < 0.01;
-    plinth(r.x0, r.z0, r.x0, r.z1, 1, 0, shared(r.x0) ? doorGaps : []);
-    plinth(r.x1, r.z0, r.x1, r.z1, -1, 0, shared(r.x1) ? doorGaps : r === rooms[0] ? dockZ.map((z) => [z - 1.65, z + 1.65]) : []);
-    plinth(r.x0, r.z0, r.x1, r.z0, 0, 1);
-    plinth(r.x0, r.z1, r.x1, r.z1, 0, -1);
+    const gp = (side) => r.gaps?.[side] ?? [];
+    plinth(r.x0, r.z0, r.x0, r.z1, 1, 0, shared(r.x0) ? doorGaps : gp('minX'));
+    plinth(r.x1, r.z0, r.x1, r.z1, -1, 0, shared(r.x1) ? doorGaps : gp('maxX'));
+    plinth(r.x0, r.z0, r.x1, r.z0, 0, 1, gp('minZ'));
+    plinth(r.x0, r.z1, r.x1, r.z1, 0, -1, gp('maxZ'));
   }
 
   // Things on a wall (columns, extinguishers) are drawn only from the wall's inner side, like the
@@ -707,10 +708,11 @@ export function buildEnvironment(scene, layout, renderer) {
       extinguisher(x, r.z1 - 0.02, 0, -1, onWall(r, 'z1'));
     }
   }
-  // the rack hall's side wall (-Z) by the shipping area: a personnel door with an exit sign over it
+  // the rack hall's side wall (+Z) by the shipping area: a personnel door with an exit sign over it
   const rack = rooms[0];
   const door = new THREE.Group();
-  door.position.set(rack.x1 - 3, 0, rack.z0 + 0.03);
+  door.position.set(rack.x1 - 3, 0, rack.z1 - 0.03);
+  door.rotation.y = Math.PI;
   box(1.2, 2.2, 0.04, mat(0x7c8794, 0.45, 0.4), 0, 1.1, 0, door, false);
   box(1.36, 0.08, 0.06, frameMat, 0, 2.24, 0, door, false);
   for (const sx of [-1, 1]) box(0.08, 2.24, 0.06, frameMat, sx * 0.64, 1.12, 0, door, false);
@@ -718,7 +720,7 @@ export function buildEnvironment(scene, layout, renderer) {
   const ex = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4), exitMat);
   ex.position.set(0, 2.65, 0.03);
   door.add(ex);
-  onWall(rack, 'z0').add(door);
+  onWall(rack, 'z1').add(door);
 
   return {
     loadBay, // the truck being loaded behind the warehouse (yardloading.js)

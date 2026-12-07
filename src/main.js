@@ -10,6 +10,7 @@ import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
 import { buildEnvironment } from './environment.js';
 import { TruckLoading } from './yardloading.js';
+import { AutomatedWarehouse } from './asrs.js';
 import { FloorRules, PalletJackOperator, Picker } from './floorworkers.js';
 
 const MIN_LOADING_MS = 3000; // the loading screen shows at least this long
@@ -89,6 +90,17 @@ async function main() {
   sun.castShadow = true;
   scene.add(sun, sun.target);
 
+  // the automated high-bay warehouse (AS/RS) beside the rack hall: on its own, not connected to
+  // the rest of the simulation
+  const asrs = layout.asrs
+    ? new AutomatedWarehouse({
+        scene, geo: layout.asrs, renderer,
+        models: { pallet, deskRack, trolley },
+        // driverless, for the pallet places: quicker to turn and lift than the driven forklift
+        agv: new Forklift(forkliftModel.clone(), { ...cfg.forklift, turnSpeed: 2.2, liftSpeed: 1.4, creep: 1.0 }),
+      })
+    : null;
+
   // behind the warehouse a second forklift loads a truck (looks only)
   const yard = env.loadBay
     ? new TruckLoading({
@@ -146,6 +158,22 @@ async function main() {
 
   // ---------------------------------------------------------------- loop
   const clock = new THREE.Clock();
+  let asrsHud = 0;
+  if (asrs) {
+    document.getElementById('asrs-section').hidden = false;
+    const g = layout.asrs;
+    let v = 0;
+    document.getElementById('btn-asrs-view').onclick = () => {
+      // 0: over the whole AS/RS, 1: conveyor A, the desk racks and the pallet places, 2: down a crane aisle
+      const views = [
+        [new THREE.Vector3(g.x0 - 6, 16, g.z0 - 8), new THREE.Vector3((g.x0 + g.x1) / 2, 2, (g.z0 + g.z1) / 2)],
+        [new THREE.Vector3(g.xB - 0.5, 8, g.z1 - 0.8), new THREE.Vector3(g.xA - 1.5, 0.6, (g.z0 + g.z1) / 2 - 1)],
+        [new THREE.Vector3(g.xB + 0.8, 4.5, g.aisleZ[1] + 0.6), new THREE.Vector3(g.xR1 - 6, 3, g.aisleZ[1])],
+      ];
+      const [pos, target] = views[v++ % views.length];
+      ui.flyTo(pos, target);
+    };
+  }
   renderer.setAnimationLoop(() => {
     const real = Math.min(clock.getDelta(), 0.05);
     const dt = real * ui.simSpeed;
@@ -156,9 +184,14 @@ async function main() {
       line?.update(dt / steps);
       rules.update();
       for (const w of workers) w.update(dt / steps);
+      asrs?.update(dt / steps);
       yard?.update(dt / steps);
     }
     ui.update(real);
+    if (asrs && (asrsHud -= real) <= 0) {
+      asrsHud = 0.5;
+      document.getElementById('asrs').innerHTML = asrs.statusHTML();
+    }
     controls.update();
     layout.updateWalls(camera);
     env.update(camera);

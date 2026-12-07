@@ -692,7 +692,7 @@ export class PalletJackOperator extends FloorWorker {
  * back cross aisle into the aisle, stops at a few floor pallets, takes goods off each pallet
  * onto the cart, turns round at the last one and goes on to the next aisle.
  */
-const ITEM = [0.26, 0.18, 0.2]; // a picked item (w along the cart's X, h, d along its Z)
+export const ITEM = [0.26, 0.18, 0.2]; // a picked item (w along the cart's X, h, d along its Z)
 
 /**
  * The DeskRack's mesh as a collider for the picked items: rays cast straight down through the
@@ -701,7 +701,7 @@ const ITEM = [0.26, 0.18, 0.2]; // a picked item (w along the cart's X, h, d alo
  * and places on a shelf do not overlap. Returns the places in the object's own frame
  * ({ pos, rx, rz }: the item's centre and its tilt with the sloped tray), the top shelf first.
  */
-function shelfPlaces(object, [w, h, d] = ITEM) {
+export function shelfPlaces(object, [w, h, d] = ITEM) {
   const g = object.clone();
   g.position.set(0, 0, 0);
   g.rotation.set(0, 0, 0);
