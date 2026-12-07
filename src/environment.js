@@ -11,7 +11,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * from inside, so the view into the halls from outside stays clear.
  */
 export function buildEnvironment(scene, layout, renderer) {
-  const { wallX, roomH, rooms, wallMat, ceilMat, doorZ, receivingZ } = layout.shell;
+  const { wallX, roomH, rooms, wallMat, ceilMat, doorZ, receivingZ, dockZ, shipX } = layout.shell;
   const { xMin, xMax } = layout.bounds;
   const zMin = Math.min(...rooms.map((r) => r.z0));
   const zMax = Math.max(...rooms.map((r) => r.z1));
@@ -125,12 +125,14 @@ export function buildEnvironment(scene, layout, renderer) {
   // paint on the yard: a white walkway edge along the building and the truck bays
   const paint = new THREE.MeshBasicMaterial({ color: 0xf2f2ee, transparent: true, opacity: 0.85, depthWrite: false });
   const yellowPaint = new THREE.MeshBasicMaterial({ color: 0xf2c200, transparent: true, opacity: 0.85, depthWrite: false });
-  const line = (x0, z0, x1, z1, w = 0.12, m = paint) => {
+  /** A painted line: on the yard (y below the hall floor), or inside a hall with y = INSIDE. */
+  const INSIDE = 0.006;
+  const line = (x0, z0, x1, z1, w = 0.12, m = paint, y = -0.012) => {
     const len = Math.hypot(x1 - x0, z1 - z0);
     const o = new THREE.Mesh(new THREE.PlaneGeometry(len, w), m);
     o.rotation.x = -Math.PI / 2;
     o.rotation.z = -Math.atan2(z1 - z0, x1 - x0);
-    o.position.set((x0 + x1) / 2, -0.012, (z0 + z1) / 2);
+    o.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
     root.add(o);
   };
 
@@ -318,50 +320,65 @@ export function buildEnvironment(scene, layout, renderer) {
     root.add(pallets);
   }
 
-  // trucks parked behind the warehouse (+X), their rear toward the building, with a loading area
-  // in front of them. The middle one is being loaded: pallets with boxes wait in the loading area
-  // and a yard forklift takes them into the open trailer (see yardloading.js)
-  const backZ = [];
-  for (let z = zMin + 3; z < zMax - 2; z += 4.2) backZ.push(z);
-  const RX = xMax + 10; // the trailers' rear
+  // the shipping area at the back of the rack hall: trucks backed up to the dock doors in the back
+  // wall, each trailer's rear 0.6 m inside the opening. The middle one is being loaded: a
+  // truckload of pallets with goods waits in the loading area inside, and a second forklift takes
+  // them into the open trailer (see yardloading.js)
+  const backZ = dockZ;
+  const RX = xMax - 0.6; // the trailers' rear, just inside
   const loadK = Math.floor(backZ.length / 2);
   let loadBay = null;
+  const dockMat = mat(0x1d1f22, 0.9), shutterMat = mat(0x5b6470, 0.5, 0.5);
+  const dockOpen = []; // a truck docked there: the shutter is rolled up
   backZ.forEach((z, k) => {
-    line(RX - 0.5, z - 2.1, xMax + 29, z - 2.1, 0.15, paint);
-    if (k === backZ.length - 1) line(RX - 0.5, z + 2.1, xMax + 29, z + 2.1, 0.15, paint);
+    line(xMax + 0.3, z - 2.1, xMax + 19, z - 2.1, 0.15, paint);
+    if (k === backZ.length - 1) line(xMax + 0.3, z + 2.1, xMax + 19, z + 2.1, 0.15, paint);
     const loading = k === loadK;
-    if (!loading && rnd() < 0.3) return; // a free bay
-    const t = truck(k, loading || rnd() < 0.7, loading);
+    const docked = loading || rnd() < 0.7;
+    // dock door: a black seal round the opening outside, bumpers, and the roller shutter (up while
+    // a truck is docked)
+    for (const sz of [-1, 1]) box(0.3, 4.6, 0.3, dockMat, xMax + 0.15, 2.3, z + sz * 1.65, root);
+    box(0.3, 0.4, 3.6, dockMat, xMax + 0.15, 4.6, z, root);
+    for (const sz of [-1, 1]) box(0.2, 0.45, 0.25, tyre, xMax + 0.1, 1.05, z + sz * 1.2, root);
+    dockOpen[k] = docked;
+    if (!docked) return; // a free bay
+    const t = truck(k, loading || rnd() < 0.75, loading);
     t.rotation.y = Math.PI;
     t.position.set(RX, 0, z);
     root.add(t);
-    if (loading) loadBay = { truck: t, z, rearX: RX, floor: 1.25, stageX: xMax + 2.6, parkX: xMax + 6.5 };
+    if (loading) loadBay = { truck: t, z, rearX: RX, floor: 1.25, stageX: xMax - 8.0, parkX: xMax - 5.0 };
   });
-  if (loadBay) {
-    // the loading area: a yellow box in front of the trailer, marked LOADING
-    // long enough for a truckload of 10 pallets in a row (yardloading.js)
-    const z = loadBay.z, x0 = xMax + 1.6, x1 = xMax + 3.6, hz = 7.0;
-    line(x0, z - hz, x1, z - hz, 0.12, yellowPaint);
-    line(x0, z + hz, x1, z + hz, 0.12, yellowPaint);
-    line(x0, z - hz, x0, z + hz, 0.12, yellowPaint);
-    line(x1, z - hz, x1, z + hz, 0.12, yellowPaint);
-    const txt = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.6, 0.5),
+  // the shipping area's edge: a yellow line along the back cross aisle, and its name
+  line(shipX, zMin + 0.3, shipX, zMax - 0.3, 0.12, yellowPaint, INSIDE);
+  const floorText = (text, color, x, z, rot, w = 2.6) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, w * 0.19),
       new THREE.MeshBasicMaterial({
         transparent: true, depthWrite: false,
-        map: tex(512, 100, (g, w, h) => {
-          g.clearRect(0, 0, w, h);
-          g.fillStyle = '#f2c200';
+        map: tex(512, 100, (g, cw, ch) => {
+          g.clearRect(0, 0, cw, ch);
+          g.fillStyle = color;
           g.font = 'bold 70px Arial';
           g.textAlign = 'center';
           g.textBaseline = 'middle';
-          g.fillText('LOADING', w / 2, h / 2 + 4);
+          g.fillText(text, cw / 2, ch / 2 + 4);
         }),
       }),
     );
-    txt.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    txt.position.set(x0 - 0.45, -0.01, z);
-    root.add(txt);
+    m.rotation.set(-Math.PI / 2, 0, rot);
+    m.position.set(x, INSIDE + 0.002, z);
+    root.add(m);
+  };
+  floorText('SHIPPING', '#f2c200', shipX + 0.6, zMin + 3, Math.PI / 2, 3.2);
+  if (loadBay) {
+    // the loading area inside, in front of the trailer: long enough for a truckload of 10 pallets
+    // in a row (yardloading.js)
+    const z = loadBay.z, x0 = loadBay.stageX - 1.0, x1 = loadBay.stageX + 1.0, hz = 7.0;
+    line(x0, z - hz, x1, z - hz, 0.12, yellowPaint, INSIDE);
+    line(x0, z + hz, x1, z + hz, 0.12, yellowPaint, INSIDE);
+    line(x0, z - hz, x0, z + hz, 0.12, yellowPaint, INSIDE);
+    line(x1, z - hz, x1, z + hz, 0.12, yellowPaint, INSIDE);
+    floorText('LOADING', '#f2c200', x0 - 0.45, z, Math.PI / 2);
   }
   // a truck on its way in, by the gate
   const parked = truck(3, true);
@@ -575,7 +592,7 @@ export function buildEnvironment(scene, layout, renderer) {
   for (const r of rooms) {
     const shared = (x) => Math.abs(x - wallX) < 0.01;
     plinth(r.x0, r.z0, r.x0, r.z1, 1, 0, shared(r.x0) ? doorGaps : []);
-    plinth(r.x1, r.z0, r.x1, r.z1, -1, 0, shared(r.x1) ? doorGaps : []);
+    plinth(r.x1, r.z0, r.x1, r.z1, -1, 0, shared(r.x1) ? doorGaps : r === rooms[0] ? dockZ.map((z) => [z - 1.65, z + 1.65]) : []);
     plinth(r.x0, r.z0, r.x1, r.z0, 0, 1);
     plinth(r.x0, r.z1, r.x1, r.z1, 0, -1);
   }
@@ -671,18 +688,29 @@ export function buildEnvironment(scene, layout, renderer) {
     parent.add(g);
   };
   const exitMat = new THREE.MeshBasicMaterial({ map: signTex('EXIT  ➜', '#1b8a3a') });
+  // dock numbers inside, over the dock doors
+  dockZ.forEach((z, k) => {
+    const num = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.2, 0.45),
+      new THREE.MeshBasicMaterial({ map: signTex(`DOCK ${k + 1}`, '#1f2a36') }),
+    );
+    num.position.set(xMax - 0.05, 5.0, z);
+    num.rotation.y = -Math.PI / 2;
+    onWall(rooms[0], 'x1').add(num);
+    // the roller shutter: down, or rolled up above the opening while a truck is docked
+    const sh = box(0.08, 4.4, 3.0, shutterMat, xMax - 0.04, dockOpen[k] ? 6.0 : 2.2, z, onWall(rooms[0], 'x1'));
+    if (dockOpen[k]) sh.scale.y = 0.25;
+  });
   for (const r of rooms) {
     for (let x = r.x0 + 4; x < r.x1 - 2; x += 12) {
       extinguisher(x, r.z0 + 0.02, 0, 1, onWall(r, 'z0'));
       extinguisher(x, r.z1 - 0.02, 0, -1, onWall(r, 'z1'));
     }
   }
-  // the rack hall's far wall (+X): a personnel door with an exit sign over it
+  // the rack hall's side wall (-Z) by the shipping area: a personnel door with an exit sign over it
   const rack = rooms[0];
-  const ez = (rack.z0 + rack.z1) / 2 + 3.25; // between two aisles
   const door = new THREE.Group();
-  door.position.set(rack.x1 - 0.03, 0, ez);
-  door.rotation.y = -Math.PI / 2;
+  door.position.set(rack.x1 - 3, 0, rack.z0 + 0.03);
   box(1.2, 2.2, 0.04, mat(0x7c8794, 0.45, 0.4), 0, 1.1, 0, door, false);
   box(1.36, 0.08, 0.06, frameMat, 0, 2.24, 0, door, false);
   for (const sx of [-1, 1]) box(0.08, 2.24, 0.06, frameMat, sx * 0.64, 1.12, 0, door, false);
@@ -690,7 +718,7 @@ export function buildEnvironment(scene, layout, renderer) {
   const ex = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4), exitMat);
   ex.position.set(0, 2.65, 0.03);
   door.add(ex);
-  onWall(rack, 'x1').add(door);
+  onWall(rack, 'z0').add(door);
 
   return {
     loadBay, // the truck being loaded behind the warehouse (yardloading.js)

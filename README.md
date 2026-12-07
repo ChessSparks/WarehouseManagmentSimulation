@@ -31,7 +31,7 @@ Blender is found automatically in `C:\Program Files\Blender Foundation\…`. If 
 | Palletizing station: CTU-2 return trip, infeed conveyor, robot R2 stacking pallets | `src/palletizer.js` |
 | People on foot in the rack warehouse: pallet jack operator, picker with a DeskRack cart, rules with the forklift | `src/floorworkers.js` |
 | Surroundings and hall details (looks only): sky, yard, road, empty pallet areas at the receiving doors, trucks behind the building with a loading area, parking, fence, trees, neighbouring halls, hills; wall cladding, plinth, roof steel, skylights, extinguishers, exit | `src/environment.js` |
-| Truck loading behind the warehouse (looks only): a yard forklift takes a truckload of 10 pallets with goods from the loading area into an open trailer; its moving floor carries them in, then the truck leaves and new pallets come out | `src/yardloading.js` |
+| Shipping area at the back of the rack hall (`shippingDepth`, default 10 m) with dock doors; trucks back up with the trailer's rear 0.6 m inside the opening. Truck loading (looks only): a second forklift takes a truckload of 10 pallets with goods from the indoor loading area into the open trailer at the middle dock; its moving floor carries them in, then the truck leaves and new pallets come out | `src/yardloading.js` |
 | Production warehouse from the floor plan, AMR lanes and locations | `src/layout.js` |
 | Lane graph + shortest path | `src/pathfinding.js` |
 | Forklift motion (drive / turn / creep / lift) | `src/forklift.js` |

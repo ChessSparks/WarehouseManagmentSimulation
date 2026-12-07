@@ -37,7 +37,10 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const aisleZ = (k) => k * pitch;
   const zMin = -rowOffset - D / 2 - 3;
   let zMax = aisleZ(cfg.aisles.length - 1) + rowOffset + D / 2 + 3;
-  const xMax = xBack + 3;
+  // behind the back cross aisle: the shipping area (trucks are loaded through dock doors in the
+  // back wall, see environment.js / yardloading.js)
+  const SHIP = cfg.shippingDepth ?? 10;
+  const xMax = xBack + 3 + SHIP;
 
   // station geometry along the front lane (z): pallet position, conveyor flowing +Z, CTU beyond its end
   const SEG = 2.0; // conveyor segment length (blender CONV_SEG)
@@ -515,7 +518,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     return m;
   }
   /** A hall; shared: its sides shared with another hall (drawn only from inside, door openings in X walls). */
-  function room(x0, x1, z0, z1, shared = []) {
+  function room(x0, x1, z0, z1, shared = [], extraHoles = {}) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
     const box = { x0, x1, z0, z1 };
     rooms.push(box);
@@ -525,7 +528,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
         ? doorHoles
             .filter((d) => d.z - d.w / 2 > z0 && d.z + d.w / 2 < z1)
             .map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h }))
-        : [];
+            .concat(extraHoles[side] ?? [])
+        : (extraHoles[side] ?? []);
     const walls = [
       [wallMesh(z1 - z0, hole('minX')), [x0, zc], Math.PI / 2, 'minX'],
       [wallMesh(z1 - z0, hole('maxX')), [x1, zc], -Math.PI / 2, 'maxX'],
@@ -543,7 +547,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     ceil.position.set(xc, roomH, zc);
     root.add(ceil);
   }
-  room(wallX, xMax, zMin, zMax, pc ? ['minX'] : []);
+  // dock doors in the back wall (+X), one per truck bay
+  const dockZ = [];
+  for (let z = zMin + 3; z < zMax - 2; z += 4.2) dockZ.push(z);
+  const zcR = (zMin + zMax) / 2;
+  room(wallX, xMax, zMin, zMax, pc ? ['minX'] : [], { maxX: dockZ.map((z) => ({ c: z - zcR, w: 3.0, h: 4.4 })) });
   if (pc) room(pX0, wallX, zTop, zBot, annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']);
   const storeSlots = [];
   if (annexDoor >= 0) {
@@ -816,7 +824,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     },
     updateWalls,
     // the building shell, for the surroundings and the hall details (environment.js)
-    shell: { wallX, roomH, rooms, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
+    shell: { wallX, roomH, rooms, dockZ, shipX: xBack + 3, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
     home: { node: home, yaw: Math.PI },
     putPallet,
     bounds: { xMin, xMax, zMin, zMax },
