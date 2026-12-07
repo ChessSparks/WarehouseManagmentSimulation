@@ -212,7 +212,8 @@ class FloorWorker {
         this.current = this.queue.shift() || null;
         if (!this.current) break;
       }
-      if (this.current.status) this.state = this.current.status;
+      const st = this.current.status;
+      if (st) this.state = typeof st === 'function' ? st() : st;
       if (!this._step(this.current, dt)) break;
       this.current = null;
     }
@@ -462,6 +463,9 @@ function buildPalletJack() {
  * forklift lane under the pallet, lift, pull it out, then along the front of the racks to the
  * aisle, into the aisle (pulling, the pallet behind), turn, push it into the rack location,
  * lower it and push the empty jack back.
+ *
+ * Orders from the UI (click the operator): move the pallet from a floor location (or a finished
+ * pallet on PAL-02/03) to a free floor location; orders go before the automatic work.
  */
 export class PalletJackOperator extends FloorWorker {
   constructor({ rules, parent, line, layout, log }) {
@@ -485,6 +489,8 @@ export class PalletJackOperator extends FloorWorker {
     this.home = home;
     this.log = log || (() => {});
     this.moved = 0;
+    this.orders = []; // { from, to } given in the UI
+    this.pending = false; // waiting to begin an automatic job, or walking back: an order goes first
     this.state = 'Waiting for a finished pallet';
   }
 
@@ -498,56 +504,164 @@ export class PalletJackOperator extends FloorWorker {
     return free.sort((a, b) => a.pos.distanceTo(from) - b.pos.distanceTo(from))[0] ?? null;
   }
 
+  // ------------------------------------------------------------------ orders (from the UI form)
+  /** Why `s` cannot be the source of an order (null: it can). */
+  fromError(s) {
+    if (!s) return 'Choose a location';
+    if (s.reserved) return `${s.label} is busy`;
+    if (s.kind === 'palletizer') return s.pallet && this.line?.pal?.isDone(s) ? null : `${s.label} has no finished pallet`;
+    if (s.kind !== 'rack' || s.level !== 1) return `${s.label}: the pallet jack only works on the floor (level 1 locations, PAL-02/03)`;
+    return s.pallet ? null : `${s.label} has no pallet`;
+  }
+  /** Why `s` cannot be the destination of an order from `from` (null: it can). */
+  toError(s, from) {
+    if (!s) return 'Choose a location';
+    if (s === from) return 'Source and destination are the same';
+    if (s.kind !== 'rack' || s.level !== 1) return `${s.label}: the pallet jack only puts pallets on floor locations (level 1)`;
+    if (s.pallet) return `${s.label} is not empty`;
+    if (s.reserved) return `${s.label} is busy`;
+    if (s.awaitReturn && !(from?.kind === 'palletizer' && from.group === s.label)) return `${s.label} is kept free for its returning pallet`;
+    return null;
+  }
+  /** Queue a move from → to; returns an error message or null. */
+  order(from, to) {
+    const err = this.fromError(from) ?? this.toError(to, from);
+    if (err) return err;
+    this.orders.push({ from, to });
+    this.log(`Pallet jack order: ${from.label} → ${to.label}`);
+    // start at once: drop an automatic job not begun yet, or the walk back to the parking place
+    if (this.pending) {
+      this.queue.length = 0;
+      this.current = null;
+      this.pending = false;
+    }
+    return null;
+  }
+
   plan() {
+    // orders first, then finished pallets from the palletizing positions
+    while (this.orders.length) {
+      const o = this.orders[0];
+      const err = this.fromError(o.from) ?? this.toError(o.to, o.from);
+      if (!err) return this._start(o.from, o.to, () => this.orders.shift());
+      this.orders.shift();
+      this.log(`Pallet jack order ${o.from.label} → ${o.to.label} dropped: ${err}`);
+    }
     const pal = this.line?.pal;
     if (!pal) return;
     const P = this.L.palSlots.find((s) => pal.isDone(s) && !s.reserved);
     if (!P) return void (this.state = 'Waiting for a finished pallet');
     const to = this._target(P);
     if (!to) return void (this.state = 'Waiting: no free floor location');
-    const aisle = this.g.aisles.find((a) => a.A === to.aisle);
-    // zone and aisle at once, from the parking place
+    this._start(P, to);
+  }
+
+  /** Take the zone (palletizing source) and the aisles at once, from the parking place, then go. */
+  _start(from, to, onStart = () => {}) {
+    const aisleOf = (s) => this.g.aisles.find((a) => a.A === s.aisle);
+    const aisles = [...new Set([from, to].filter((s) => s.kind === 'rack').map((s) => s.aisle))];
+    const zone = from.kind === 'palletizer';
+    const takeAisles = () => {
+      const got = [];
+      for (const A of aisles) {
+        if (this.rules.takeAisle(A, this)) got.push(A);
+        else {
+          for (const B of got) this.rules.freeAisle(B, this);
+          return A;
+        }
+      }
+      return null;
+    };
+    if (!zone) {
+      // an order between floor locations: set off at once, the locations reserved, and wait for
+      // the aisles (taken together) at a waiting point before the source aisle, off the
+      // forklift's lanes
+      from.reserved = to.reserved = true;
+      onStart();
+      const zs = aisleOf(from).z;
+      this.queue.push(
+        { type: 'go', lead: true, points: [V(this.lane, zs + 3.3)], status: `Going to ${from.label} with the pallet jack` },
+        {
+          type: 'until',
+          test: () => {
+            const busy = takeAisles();
+            return busy ? this._halt(`Waiting: aisle ${busy} is busy`) : true;
+          },
+        },
+        ...this._trip(from, to, aisleOf(to), aisles),
+      );
+      return;
+    }
+    this.pending = true; // an order may still take its place
     this.queue.push({
       type: 'until',
       test: () => {
-        if (P.reserved || to.reserved || to.pallet) return (this.queue.length = 0), true; // taken meanwhile: plan again
+        if (from.reserved || !from.pallet || to.reserved || to.pallet) return (this.queue.length = 0), true; // taken meanwhile: plan again
         if (!this.rules.takeZone(this)) return this._halt('Waiting: the forklift is at the palletizing positions');
-        if (!this.rules.takeAisle(aisle.A, this)) {
+        const busy = takeAisles();
+        if (busy) {
           this.rules.freeZone(this);
-          return this._halt(`Waiting: aisle ${aisle.A} is busy`);
+          return this._halt(`Waiting: aisle ${busy} is busy`);
         }
-        P.reserved = to.reserved = true;
-        this.queue.push(...this._trip(P, to, aisle));
+        this.pending = false;
+        from.reserved = to.reserved = true;
+        onStart();
+        this.queue.push(...this._trip(from, to, aisleOf(to), aisles));
         return true;
       },
     });
   }
 
-  _trip(P, to, aisle) {
+  _trip(from, to, aisle, aisles) {
     const lane = this.lane, zc = aisle.z;
-    const side = to.pos.z < zc ? -1 : 1; // rack row: -Z (left) or +Z (right) of the aisle centre
-    const slotPos = V(to.pos.x, to.pos.z);
+    const towardRack = (s) => (s.pos.z < (this.g.aisles.find((a) => a.A === s.aisle).z) ? Math.PI : 0); // forks toward the rack row
     let pallet = null, sku = null;
-    const label = `${P.label} → ${to.label}`;
-    return [
-      { type: 'go', lead: true, points: [V(lane, P.pos.z)], status: `Going to ${P.label} with the pallet jack` },
-      { type: 'go', lead: true, slow: true, points: [V(P.pos.x, P.pos.z)], status: `Sliding the forks under the pallet at ${P.label}` },
-      {
-        type: 'call', fn: () => {
-          pallet = P.pallet;
-          sku = P.sku;
-          this.forks.attach(pallet);
-          P.pallet = null;
-          P.sku = null;
-          this.line.pal.palletRemoved(P);
-        },
+    const label = `${from.label} → ${to.label}`;
+    const take = {
+      type: 'call', fn: () => {
+        pallet = from.pallet;
+        sku = from.sku;
+        this.forks.attach(pallet);
+        from.pallet = null;
+        from.sku = null;
+        if (from.kind === 'palletizer') {
+          // its cartons will not go back to where they came from: give up the hold there
+          const o = from.group ? this.L.slotByLabel.get(from.group) : null;
+          if (o && o !== to && o.awaitReturn) o.awaitReturn = null;
+          this.line.pal.palletRemoved(from);
+        }
       },
-      { type: 'lift', y: this.forkY + 0.12, status: 'Pumping the pallet up' },
-      { type: 'go', lead: false, slow: true, points: [V(lane, P.pos.z)], status: `Pulling the pallet out of ${P.label}` },
-      { type: 'call', fn: () => ((P.reserved = false), this.rules.freeZone(this)) },
-      { type: 'go', lead: false, points: [V(lane, zc), V(to.pos.x, zc)], status: `Pulling ${sku ?? 'the pallet'} to ${to.label}` },
-      { type: 'turn', yaw: side < 0 ? Math.PI : 0, status: `Turning toward ${to.label}` },
-      { type: 'go', lead: true, slow: true, points: [slotPos], status: `Pushing the pallet into ${to.label}` },
+    };
+    const steps = [];
+    if (from.kind === 'palletizer') {
+      steps.push(
+        { type: 'go', lead: true, points: [V(lane, from.pos.z)], status: `Going to ${from.label} with the pallet jack` },
+        { type: 'go', lead: true, slow: true, points: [V(from.pos.x, from.pos.z)], status: `Sliding the forks under the pallet at ${from.label}` },
+        take,
+        { type: 'lift', y: this.forkY + 0.12, status: 'Pumping the pallet up' },
+        { type: 'go', lead: false, slow: true, points: [V(lane, from.pos.z)], status: `Pulling the pallet out of ${from.label}` },
+        { type: 'call', fn: () => ((from.reserved = false), this.rules.freeZone(this)) },
+        { type: 'go', lead: false, points: [V(lane, zc), V(to.pos.x, zc)], status: `Pulling ${sku ?? 'the pallet'} to ${to.label}` },
+      );
+    } else {
+      const zs = this.g.aisles.find((a) => a.A === from.aisle).z;
+      steps.push(
+        { type: 'go', lead: true, points: [V(lane, zs), V(from.pos.x, zs)], status: `Going to ${from.label} with the pallet jack` },
+        { type: 'turn', yaw: towardRack(from), status: `Turning toward ${from.label}` },
+        { type: 'go', lead: true, slow: true, points: [V(from.pos.x, from.pos.z)], status: `Sliding the forks under the pallet at ${from.label}` },
+        take,
+        { type: 'lift', y: this.forkY + 0.12, status: 'Pumping the pallet up' },
+        { type: 'go', lead: false, slow: true, points: [V(from.pos.x, zs)], status: `Pulling the pallet out of ${from.label}` },
+        { type: 'call', fn: () => (from.reserved = false) },
+        {
+          type: 'go', lead: false, status: () => `Pulling ${sku} to ${to.label}`,
+          points: from.aisle === to.aisle ? [V(to.pos.x, zc)] : [V(lane, zs), V(lane, zc), V(to.pos.x, zc)],
+        },
+      );
+    }
+    steps.push(
+      { type: 'turn', yaw: towardRack(to), status: `Turning toward ${to.label}` },
+      { type: 'go', lead: true, slow: true, points: [V(to.pos.x, to.pos.z)], status: `Pushing the pallet into ${to.label}` },
       { type: 'lift', y: this.forkY, status: 'Lowering the pallet' },
       {
         type: 'call', fn: () => {
@@ -556,17 +670,19 @@ export class PalletJackOperator extends FloorWorker {
           to.awaitReturn = null;
           to.reserved = false;
           this.moved++;
-          this.log(back ? `Pallet jack: returned ${sku} to ${to.label}, where its cartons came from` : `Pallet jack: stored ${sku} at ${to.label} (${label})`);
+          this.log(back ? `Pallet jack: returned ${sku} to ${to.label}, where its cartons came from` : `Pallet jack: moved ${sku} ${label}`);
         },
       },
       { type: 'go', lead: false, slow: true, points: [V(to.pos.x, zc)], status: 'Pulling the forks out' },
       { type: 'go', lead: true, points: [V(lane, zc)], status: 'Leaving the aisle' },
       { type: 'go', lead: true, points: [V(lane, zc + 3.2)], status: 'Going back' },
-      { type: 'call', fn: () => this.rules.freeAisle(aisle.A, this) },
+      // from here on (walking back to park) a new order goes first
+      { type: 'call', fn: () => (aisles.forEach((A) => this.rules.freeAisle(A, this)), (this.pending = true)) },
       { type: 'go', lead: true, points: [this.home.clone()], status: 'Going back' },
       { type: 'turn', yaw: -Math.PI / 2, status: 'Parking the pallet jack' },
-      { type: 'call', fn: () => (this.state = 'Waiting for a finished pallet') },
-    ];
+      { type: 'call', fn: () => ((this.pending = false), (this.state = 'Waiting for a finished pallet')) },
+    );
+    return steps;
   }
 }
 

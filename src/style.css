@@ -80,3 +80,23 @@ button:disabled { opacity: 0.4; cursor: default; }
 #loading .ld-msg { font-size: 13px; color: #6b6f78; min-height: 1.4em; }
 #loading .ld-msg code { background: #e3e5ea; padding: 1px 5px; border-radius: 3px; color: #3d3650; }
 @keyframes ld-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+
+/* pallet jack order form (click the pallet jack operator) */
+#jack-form {
+  position: fixed; top: 12px; right: 12px; width: 340px; z-index: 6;
+  padding: 14px; border-radius: 12px; font-size: 13px;
+  background: rgba(16, 20, 27, 0.92); backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 196, 0, 0.45);
+}
+#jack-form label { display: block; margin: 10px 0 4px; color: #8b95a3; font-size: 12px; }
+#jack-form .jf-row { display: flex; gap: 6px; }
+#jack-form input {
+  flex: 1; min-width: 0; background: #0b0e13; border: 1px solid #343d4b; border-radius: 6px; padding: 6px 8px;
+  text-transform: uppercase; font-family: Consolas, monospace;
+}
+#jack-form .jf-row button { white-space: nowrap; }
+#jack-form .jf-row button.on { background: #ff3d7f; border-color: #ff3d7f; color: #fff; }
+#jack-form .jf-state { margin-bottom: 4px; }
+#jack-form .jf-msg { min-height: 18px; margin: 10px 0 2px; color: #ff8a8a; }
+#jack-form .jf-msg.ok { color: #9fe3b4; }
+#jack-form .jf-orders { margin-top: 10px; }

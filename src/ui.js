@@ -18,6 +18,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   let lastTasksHtml = '';
 
   const ui = { simSpeed: 1 };
+  let workers = []; // people on foot in the rack warehouse (see attachWorkers)
 
   // ---------------------------------------------------------------- logging
   ui.log = (msg) => {
@@ -50,16 +51,30 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   const tooltip = $('tooltip');
   let downAt = null;
 
+  // the pallet jack form only takes floor locations (level 1): while choosing one, only those
+  // can be pointed at, and the levels above do not get in the way
+  // (the source: one with a pallet on it, the destination: a free one)
+  const floorSlots = layout.rackSlots.filter((s) => s.level === 1);
+  const jfCandidates = (mode) => floorSlots.filter((s) => !jf.worker || (mode === 'from' ? !jf.worker.fromError(s) : !jf.worker.toError(s, jf.from)));
   function pick(e) {
     ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const hit = raycaster.intersectObjects(layout.hitMeshes, false)[0];
+    const hit = raycaster.intersectObjects(jf.mode ? jfCandidates(jf.mode).map((s) => s.hit) : layout.hitMeshes, false)[0];
     return hit ? hit.object.userData.slot : null;
   }
 
   const el = renderer.domElement;
   el.addEventListener('pointermove', (e) => {
     hovered = pick(e);
+    const w = !hovered && pickWorker(e);
+    if (w) {
+      tooltip.hidden = false;
+      tooltip.style.left = `${e.clientX + 14}px`;
+      tooltip.style.top = `${e.clientY + 14}px`;
+      tooltip.innerHTML = `<b>${esc(w.name)}</b> &nbsp;click to give an order`;
+      el.style.cursor = 'pointer';
+      return;
+    }
     if (hovered) {
       tooltip.hidden = false;
       tooltip.style.left = `${e.clientX + 14}px`;
@@ -76,6 +91,16 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   el.addEventListener('pointerup', (e) => {
     if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
     const slot = pick(e);
+    if (jf.mode) {
+      // choosing a location for the pallet jack form
+      if (slot) jfChoose(slot);
+      return;
+    }
+    const w = pickWorker(e, slot);
+    if (w?.order) {
+      jfOpen(w);
+      return;
+    }
     if (moveSource) {
       if (slot) {
         const err = dispatcher.add({ type: 'move', from: moveSource, to: slot });
@@ -89,8 +114,122 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   });
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (jf.mode) return jfMode(null);
       setMoveSource(null);
       select(null);
+    }
+  });
+
+  /** A person on foot under the pointer (nearer than the location hit, if any). */
+  function pickWorker(e, slot = null) {
+    if (!workers.length) return null;
+    ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(workers.flatMap((w) => [w.root, w.veh]), true);
+    if (!hits.length) return null;
+    if (slot) {
+      const sh = raycaster.intersectObject(slot.hit, false)[0];
+      if (sh && sh.distance < hits[0].distance) return null;
+    }
+    let o = hits[0].object;
+    while (o && !workers.some((w) => w.root === o || w.veh === o)) o = o.parent;
+    return workers.find((w) => w.root === o || w.veh === o) ?? null;
+  }
+
+  // ---------------------------------------------------------------- pallet jack order form
+  // Click the pallet jack operator: a form with the location to take the pallet from (source)
+  // and the one to put it on (destination); "Choose location" next to each, then click the
+  // location in the rack warehouse.
+  const jf = { worker: null, mode: null, from: null, to: null };
+  const form = document.createElement('div');
+  form.id = 'jack-form';
+  form.hidden = true;
+  form.innerHTML = `
+    <h2>Pallet jack order <button class="link" data-f="close">close ×</button></h2>
+    <div class="jf-state muted"></div>
+    <label>Source: floor location to take the pallet from</label>
+    <div class="jf-row"><input data-i="from" list="jf-taken" placeholder="e.g. C-04-1" autocomplete="off" /><button data-f="from">Choose location</button></div>
+    <label>Destination: free floor location to put the pallet on</label>
+    <div class="jf-row"><input data-i="to" list="jf-free" placeholder="e.g. D-07-1" autocomplete="off" /><button data-f="to">Choose location</button></div>
+    <datalist id="jf-taken"></datalist><datalist id="jf-free"></datalist>
+    <div class="jf-msg"></div>
+    <div class="row"><button class="primary" data-f="send">Send order</button><button data-f="clear">Clear</button></div>
+    <div class="jf-orders"></div>`;
+  document.body.appendChild(form);
+  const fq = (sel) => form.querySelector(sel);
+  const jfMsg = (t, ok = false) => {
+    fq('.jf-msg').textContent = t || '';
+    fq('.jf-msg').className = `jf-msg ${ok ? 'ok' : ''}`;
+  };
+  function jfOpen(w) {
+    jf.worker = w;
+    form.hidden = false;
+    jfMsg('Choose the source and the destination: floor locations only (level 1).', true);
+    jfRender();
+  }
+  function jfMode(mode) {
+    jf.mode = mode;
+    jfLists();
+    form.querySelectorAll('[data-f="from"],[data-f="to"]').forEach((b) => b.classList.toggle('on', b.dataset.f === mode));
+    $('hint').hidden = !mode;
+    if (mode) $('hint').textContent = `Click the ${mode === 'from' ? 'source' : 'destination'} floor location (level 1) in the rack warehouse (Esc to cancel)`;
+  }
+  function jfSet(which, slot) {
+    jf[which] = slot;
+    fq(`[data-i="${which}"]`).value = slot?.label ?? '';
+  }
+  const floorError = (s) => (s && !(s.kind === 'rack' && s.level === 1) ? `${s.label} is not a floor location: choose one on level 1` : null);
+  function jfChoose(slot) {
+    const w = jf.worker;
+    const err = floorError(slot) ?? (jf.mode === 'from' ? w.fromError(slot) : w.toError(slot, jf.from));
+    if (jf.mode === 'from' && jf.to && w.toError(jf.to, slot)) jfSet('to', null);
+    if (err) return jfMsg(err);
+    jfSet(jf.mode, slot);
+    jfMsg(`${jf.mode === 'from' ? 'Source' : 'Destination'}: ${slot.label}`, true);
+    jfMode(null);
+  }
+  function jfRender() {
+    const w = jf.worker;
+    if (!w || form.hidden) return;
+    fq('.jf-state').textContent = `${w.name}: ${w.state}`;
+    const html = w.orders.length
+      ? `<h2>Waiting orders</h2>${w.orders.map((o) => `<div class="muted">${esc(o.from.label)} → ${esc(o.to.label)}</div>`).join('')}`
+      : '';
+    if (fq('.jf-orders').innerHTML !== html) fq('.jf-orders').innerHTML = html;
+    jfLists();
+  }
+  /** Suggestions: taken floor locations for the source, free ones for the destination. */
+  function jfLists() {
+    for (const [id, mode] of [['jf-taken', 'from'], ['jf-free', 'to']]) {
+      const html = jfCandidates(mode).map((s) => `<option value="${s.label}">`).join('');
+      const dl = fq(`#${id}`);
+      if (dl.dataset.h !== html) (dl.innerHTML = html), (dl.dataset.h = html);
+    }
+  }
+  form.addEventListener('input', (e) => {
+    const which = e.target.dataset?.i;
+    if (which) jf[which] = layout.slotByLabel.get(e.target.value.trim().toUpperCase()) ?? null;
+  });
+  form.addEventListener('click', (e) => {
+    const f = e.target.dataset?.f;
+    if (!f) return;
+    if (f === 'close') {
+      jfMode(null);
+      form.hidden = true;
+    } else if (f === 'from' || f === 'to') {
+      jfMode(jf.mode === f ? null : f);
+    } else if (f === 'clear') {
+      jfSet('from', null);
+      jfSet('to', null);
+      jfMode(null);
+      jfMsg('');
+    } else if (f === 'send') {
+      const err = floorError(jf.from) ?? floorError(jf.to) ?? jf.worker.order(jf.from, jf.to);
+      if (err) return jfMsg(err);
+      jfMsg(`Order sent: ${jf.from.label} → ${jf.to.label}`, true);
+      jfSet('from', null);
+      jfSet('to', null);
+      jfRender();
     }
   });
 
@@ -331,7 +470,9 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   const slotMat = (s) => {
     const m = layout.hitMats;
     const act = dispatcher?.active;
-    if (s === moveSource) return m.source;
+    if (s === moveSource || (!form.hidden && s === jf.from)) return m.source;
+    if (!form.hidden && s === jf.to) return m.target;
+    if (jf.mode && s.level === 1 && s.kind === 'rack' && jfCand.has(s)) return s === hovered ? m.selected : m.hover;
     if (s === selected) return m.selected;
     if (act && (s === act.from || s === act.to)) return m.target;
     if (s === hovered) return m.hover;
@@ -348,7 +489,6 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       <br>${P.stacked} cartons palletized · ${P.pallets} pallets finished`;
   }
 
-  let workers = [];
   ui.attachWorkers = (w) => (workers = w);
   /** People on foot in the rack warehouse: pallet jack operator, picker. */
   function peopleSummary() {
@@ -367,8 +507,10 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     return `${racks.length} racks on incoming locations (${full} with cartons, ${racks.length - full} empty) · ${P.slots.length - racks.length}/${P.slots.length} free<br>${ops}<br>${used} cartons commissioned · ${shipped} collected by CTU-2`;
   }
 
+  let jfCand = new Set();
   ui.update = (dt) => {
     simTime += dt * ui.simSpeed;
+    jfCand = jf.mode ? new Set(jfCandidates(jf.mode)) : new Set();
     for (const s of layout.slots) s.hit.material = slotMat(s);
 
     if (fly) {
@@ -397,6 +539,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     uiTimer -= dt;
     if (uiTimer > 0) return;
     uiTimer = 0.2;
+    jfRender();
 
     const rack = layout.rackSlots;
     const used = rack.filter((s) => s.pallet).length;
