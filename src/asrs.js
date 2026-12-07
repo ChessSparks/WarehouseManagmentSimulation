@@ -5,21 +5,20 @@ import { shelfPlaces, ITEM } from './floorworkers.js';
 
 /**
  * The automated high-bay warehouse (AS/RS) beside the rack hall, sharing its -Z wall. It runs on
- * its own (not connected to the rest of the simulation). Its racks are in line with the rack
- * hall's racks; everything else is at their -X end (toward the production hall), laid out as in
- * adjustments.png (top view, the racks to the left):
+ * its own (not connected to the rest of the simulation), with no people in it. Its racks are in
+ * line with the rack hall's racks, with one stacker crane per aisle (twin mast, lift carriage
+ * with telescopic forks).
  *
- *   cranes        one stacker crane per aisle (twin mast, lift carriage with telescopic forks); it
- *                 puts pallets out on its aisle's outfeed and stores pallets from its infeed
- *   B, C, A       one conveyor loop: the outfeeds join B along the racks' ends, which runs on via
- *                 C (along the outer wall) to A, down the middle
- *   desk racks    8 desk racks, 4 each side of A: A stops each pallet at the four rows of them,
- *                 and a carton off it is unpacked onto each desk rack's shelves; the items there
- *                 are used up over time
- *   AGV           a driverless forklift takes the pallet off A's end to one of 6 pallet places
- *                 (two columns below A); when they are all taken, the one there longest goes back
- *                 onto B's start, turns off into a free aisle's infeed and is stored
- *   trolleys      6 hand trolleys parked by the wall
+ * Front (-X end, toward the production hall): the layout of adjustments.png, static (for show,
+ * nothing moves there). Conveyor C runs along the outer wall, B down the -X wall, A from C down
+ * the middle with 4 desk racks each side; 6 pallet places beyond A's end toward the shared wall,
+ * 6 hand trolleys at the C end beside the desk racks.
+ *
+ * Back (+X end): the store is filled automatically from a truck at its dock door, with no
+ * forklift: the trailer's moving floor pushes its pallets out one by one onto a dock conveyor that
+ * slopes down from the trailer's floor to the inbound conveyor; that runs along the racks' ends and
+ * turns each pallet off into an aisle's infeed, where its crane stores it. An emptied truck drives
+ * off and comes back full. With nothing to store, the cranes rearrange pallets in their aisle.
  *
  * Stored pallets are drawn instanced (one draw per material for the whole store); only the
  * pallets on the move are real models.
@@ -28,10 +27,10 @@ const RD = 1.0; // rack depth (a pallet 1.0 deep across the beams)
 const AW = 1.7; // crane aisle
 const GAP = 0.25; // between back-to-back racks
 const CH = 0.65; // conveyor height (the crane's lift carriage reaches down to it)
-const FORK_CENTER = 1.385; // forklift origin → fork centre (as in layout.js)
-const IN = 1.0; // how far the AGV creeps in under a pallet
+const PLACE_OFF = 2.385; // pallet place ↔ the lane between the two columns
 const CARTONS = 6;
-const PER_CARTON = 3; // items unpacked from a carton onto a desk rack
+const TRUCKLOAD = 10; // pallets in a trailer
+const T_PITCH = 1.3; // their spacing along it
 
 /**
  * The layout of the AS/RS hall (layout.js uses it for the walls, asrs.js for everything else).
@@ -44,23 +43,30 @@ export function asrsGeometry({ x0, x1, z0, z1, rackX0, rackX1, aisles = 4, level
   const aisleZ = Array.from({ length: aisles }, (_, k) => z0 + m + RD + AW / 2 + k * (2 * RD + AW + GAP));
   const lineOff = AW / 2 + RD / 2;
   const nBays = Math.round((rackX1 - rackX0) / 1.45);
-  const pdX = rackX0 - 0.95; // the cranes' pick-up / drop-off point on the aisle conveyors
-  const xB = pdX - 2.6; // conveyor B, along the racks' ends
-  const xA = xB - 4.85; // conveyor A, down the middle
-  const zTop = z0 + 0.9; // conveyor C, along the outer wall
-  const deskRows = [0, 1, 2, 3].map((r) => zTop + 1.6 + r * 1.7);
-  const lane = xA - 1.19; // the AGV's lane, between the two columns of pallet places
+  const xB = x0 + 0.9; // conveyor B, on the -X wall
+  const xA = xB + 4.85; // conveyor A, down the middle
+  const zC = z0 + 0.9; // conveyor C, along the outer wall
+  const lane = xA + 1.19; // between the two columns of pallet places
+  const pdX2 = rackX1 + 0.95; // the cranes' drop-off point at the back
+  const xI = pdX2 + 2.6; // the inbound conveyor, along the racks' back ends
   return {
     x0, x1, z0, z1, aisles, levels, levelY, aisleZ, lineOff, nBays,
     xR0: rackX0, xR1: rackX1, bay: (rackX1 - rackX0) / nBays,
-    pdX, xB, xA, zTop, lane, deskRows,
-    zAEnd: zTop + 8.2,
-    zStub: z1 - 1.0, // B's start, where the AGV puts pallets on (from -X)
-    stubX: xB - 1.6,
-    deskX: [xA + 2.4, xA - 2.4],
-    placeX: [lane + FORK_CENTER + IN, lane - FORK_CENTER - IN],
+    pdX: rackX0 - 0.95, xB, xA, zC, lane, pdX2, xI,
+    xCEnd: xA + 3.3, // C's end, past the desk racks
+    zBEnd: zC + 12.0,
+    zAEnd: zC + 8.0,
+    deskRows: [0, 1, 2, 3].map((r) => zC + 1.6 + r * 1.7),
+    deskX: [xA - 2.4, xA + 2.4],
+    placeX: [lane - PLACE_OFF, lane + PLACE_OFF],
     placeZ: [0, 1, 2].map((r) => z1 - 3.5 - r * 2.2),
-    trolleyX: [xA - 4.85, xA - 5.85],
+    trolleyX: [xA + 5.0, xA + 5.95],
+    trolleyZ: [0, 1, 2].map((r) => zC + 1.6 + r * 1.4),
+    dockZ: [z1 - 2.6], // the dock door (one truck)
+    // the dock conveyor: from just behind the trailer's rear (environment.js backs it up to
+    // x1 - 0.6), at its floor's height, sloping down to the inbound conveyor
+    dockX: [x1 - 1.25, x1 - 4.5],
+    trailerFloor: 1.25,
     rackH: levelY[levels - 1] + 1.1,
   };
 }
@@ -136,32 +142,6 @@ const tween = (obj, to, speeds, label, onLabel, linear = false) => {
   };
   return step;
 };
-const wait = (dur) => ({ dur, apply() {} });
-/** Move getObj() (a child of the scene) to target() over dur s, in a low arc. */
-const flyTo = (getObj, target, dur, arc = 0.25) => {
-  const step = {
-    dur,
-    start() {
-      step.o = getObj();
-      step.a = step.o?.position.clone();
-      step.b = step.o && target();
-    },
-    apply(k) {
-      if (!step.o) return;
-      step.o.position.lerpVectors(step.a, step.b, k);
-      step.o.position.y += Math.sin(k * Math.PI) * arc;
-    },
-  };
-  return step;
-};
-
-/**
- * A roller conveyor along a polyline (3D points: pallet bottom centres). Pallets queue up at its
- * end or at their stop (it.stop, a distance along it); pallets can join and leave on the way.
- * yaws: the pallets' heading on each segment (they turn round at the corners). Gates: transfers
- * where two conveyors cross ({ s, H, cross }, cross shared by both): a pallet goes into the
- * crossing only when it is free and there is room for it beyond, so none ever stops in it.
- */
 class Conveyor {
   constructor(points, { speed = 0.45, pitch = 1.45, yaws = null } = {}) {
     this.pts = points;
@@ -269,10 +249,10 @@ class Conveyor {
 
 export class AutomatedWarehouse {
   /**
-   * geo: asrsGeometry(); models: { pallet, deskRack, trolley }; agv: a Forklift (driverless) for
-   * the pallet places.
+   * geo: asrsGeometry(); models: { pallet, deskRack, trolley }; docks: the truck at the dock door
+   * (environment.js).
    */
-  constructor({ scene, geo, models, agv, renderer, fill = 0.55 }) {
+  constructor({ scene, geo, models, docks, renderer, fill = 0.55 }) {
     this.g = geo;
     this.scene = scene;
     this.renderer = renderer;
@@ -280,7 +260,8 @@ export class AutomatedWarehouse {
     this.root = new THREE.Group();
     this.root.name = 'AS/RS';
     scene.add(this.root);
-    this.stats = { stored: 0, out: 0, cartons: 0, items: 0, used: 0, toPlaces: 0, backIn: 0 };
+    this.stats = { stored: 0, stored2: 0, moved: 0, unloaded: 0, trucks: 0 };
+    this.time = 0;
     this.mats = {
       upright: new THREE.MeshStandardMaterial({ color: 0x1f4e9c, roughness: 0.5, metalness: 0.4 }),
       beam: new THREE.MeshStandardMaterial({ color: 0xf06a00, roughness: 0.5, metalness: 0.3 }),
@@ -306,7 +287,7 @@ export class AutomatedWarehouse {
     this._buildPlaces();
     this._buildTrolleys(models.trolley);
     this._buildSigns();
-    this._initAgv(agv);
+    this._initDocks(docks);
     this.beaconT = 0;
   }
 
@@ -363,7 +344,7 @@ export class AutomatedWarehouse {
         for (const y of g.levelY) for (const f of [-1, 1]) beams.push([lenX, 0.11, 0.05, (g.xR0 + g.xR1) / 2, y - 0.055, lz + f * (RD / 2 - 0.025)]);
       }
       // floor rail and top guide rail for the crane, top ties across the aisle every 4 bays
-      const r0 = g.pdX - 1.9, r1 = g.xR1 + 1.4;
+      const r0 = g.pdX - 1.9, r1 = g.pdX2 + 1.9;
       rails.push([r1 - r0, 0.12, 0.1, (r0 + r1) / 2, 0.06, az]);
       rails.push([lenX, 0.1, 0.08, (g.xR0 + g.xR1) / 2, H - 0.05, az]);
       for (let i = 0; i <= g.nBays; i += 4) ties.push([0.1, 0.1, AW + 2 * RD, g.xR0 + i * g.bay, H + 0.02, az]);
@@ -466,30 +447,67 @@ export class AutomatedWarehouse {
     }
   }
 
+  /** A conveyor sloping from a down to b (along X or Z): frame, rollers and legs to the floor. */
+  _slopeVis(a, b, width) {
+    const d = new THREE.Vector3().subVectors(b, a);
+    const L = d.length();
+    const g = new THREE.Group();
+    g.position.copy(a).add(b).multiplyScalar(0.5);
+    g.rotation.y = Math.atan2(d.x, d.z) - Math.PI / 2; // local +X along a → b
+    const pitch = Math.atan2(-d.y, Math.hypot(d.x, d.z));
+    const bed = new THREE.Group();
+    bed.rotation.z = -pitch;
+    g.add(bed);
+    const box = (w, h, dd, x, y, z, m, parent) => {
+      const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, dd), m);
+      o.position.set(x, y, z);
+      o.castShadow = true;
+      parent.add(o);
+    };
+    for (const s of [-1, 1]) box(L, 0.12, 0.05, 0, -0.06, s * (width / 2), this.mats.frame, bed);
+    const rg = [];
+    for (let t = -L / 2; t <= L / 2; t += 0.14) {
+      rg.push(new THREE.CylinderGeometry(0.03, 0.03, width - 0.06, 8).rotateX(Math.PI / 2).translate(t, -0.03, 0));
+    }
+    const rm = new THREE.Mesh(mergeGeometries(rg), this.mats.roller);
+    rm.receiveShadow = true;
+    bed.add(rm);
+    for (let t = -L / 2 + 0.2; t <= L / 2; t += 1.4) {
+      const top = g.position.y + Math.tan(pitch) * -t - 0.1;
+      for (const s of [-1, 1]) box(0.06, top, 0.06, t, -g.position.y + top / 2, s * (width / 2), this.mats.dark, g);
+    }
+    this.root.add(g);
+  }
+
+  /** A straight conveyor's looks from a to b (centres of its ends), width w. */
+  _seg(a, b, w, frame, rollers, legs) {
+    const d = new THREE.Vector3().subVectors(b, a).normalize().multiplyScalar(0.6 - w / 2);
+    this._convVis(a.clone().add(d), b.clone().sub(d), w, frame, rollers, legs);
+  }
+
   _buildConveyors() {
     const g = this.g;
     const V = (x, z) => new THREE.Vector3(x, CH, z);
     const frame = [], rollers = [], legs = [];
-    // each aisle: infeed (from B to the crane) and outfeed (from the crane to B)
-    this.inC = [];
-    this.outC = [];
-    g.aisleZ.forEach((az) => {
-      const zi = az - g.lineOff, zo = az + g.lineOff;
-      this.inC.push(new Conveyor([V(g.xB, zi), V(g.pdX, zi)], { yaws: [0] }));
-      this.outC.push(new Conveyor([V(g.pdX, zo), V(g.xB, zo)], { yaws: [0] }));
-      this._convVis(V(g.xB + 0.6, zi), V(g.pdX, zi), 1.05, frame, rollers, legs);
-      this._convVis(V(g.pdX, zo), V(g.xB + 0.6, zo), 1.05, frame, rollers, legs);
+    const zi = (az) => az - g.lineOff;
+    // the front (static): C along the outer wall, B down the -X wall, A down the middle
+    this._seg(V(g.xB, g.zBEnd), V(g.xB, g.zC), 1.3, frame, rollers, legs);
+    this._seg(V(g.xB, g.zC), V(g.xCEnd, g.zC), 1.3, frame, rollers, legs);
+    this._seg(V(g.xA, g.zC), V(g.xA, g.zAEnd), 1.3, frame, rollers, legs);
+    // the back: the inbound conveyor from the forklift along the racks' ends, an infeed per aisle
+    this.backC = g.aisleZ.map((az) => {
+      this._seg(V(g.xI, zi(az)), V(g.pdX2 - 0.6, zi(az)), 1.05, frame, rollers, legs);
+      return new Conveyor([V(g.xI, zi(az)), V(g.pdX2, zi(az))], { yaws: [0] });
     });
-    // the loop: in from the AGV at B's start, B along the racks' ends, C across, A down the middle
-    const pts = [V(g.stubX, g.zStub), V(g.xB, g.zStub), V(g.xB, g.zTop), V(g.xA, g.zTop), V(g.xA, g.zAEnd)];
-    this.loop = new Conveyor(pts, { yaws: [Math.PI / 2, 0, 0, 0] });
-    this._convVis(pts[0], V(g.xB - 0.6, g.zStub), 1.05, frame, rollers, legs); // in
-    this._convVis(V(g.xB, g.zStub - 0.05), V(g.xB, g.zTop + 0.05), 1.3, frame, rollers, legs); // B
-    this._convVis(V(g.xB - 0.6, g.zTop), V(g.xA + 0.6, g.zTop), 1.05, frame, rollers, legs); // C
-    this._convVis(V(g.xA, g.zTop + 0.05), pts[4], 1.3, frame, rollers, legs); // A
-    this.mergeS = g.aisleZ.map((az) => this.loop.sOf(V(g.xB, az + g.lineOff)));
-    this.divertS = g.aisleZ.map((az) => this.loop.sOf(V(g.xB, az - g.lineOff)));
-    this.rowS = g.deskRows.map((z) => this.loop.sOf(V(g.xA, z)));
+    const zD = g.dockZ[0];
+    const ip = [
+      new THREE.Vector3(g.dockX[0], g.trailerFloor, zD), V(g.dockX[1], zD), V(g.xI, zD), V(g.xI, zi(g.aisleZ[0])),
+    ];
+    this.inbound = new Conveyor(ip, { yaws: [Math.PI / 2, Math.PI / 2, 0] });
+    this._slopeVis(ip[0], ip[1], 1.05);
+    this._seg(ip[1], ip[2], 1.05, frame, rollers, legs);
+    this._seg(ip[2], ip[3], 1.3, frame, rollers, legs);
+    this.backS = g.aisleZ.map((az) => this.inbound.sOf(V(g.xI, zi(az))));
     this._boxes(frame, this.mats.frame);
     this._boxes(legs, this.mats.dark);
     const geos = rollers.map(([x, y, z, len, alongX]) => {
@@ -502,9 +520,10 @@ export class AutomatedWarehouse {
     rm.receiveShadow = true;
     this.root.add(rm);
     // the conveyors' names painted on the floor, as on the plan
-    this._floorText('B', g.xB - 1.1, (g.zStub + g.zTop) / 2 + 2.0, 2.4, Math.PI / 2);
-    this._floorText('C', (g.xB + g.xA) / 2, g.zTop + 1.0, 2.4);
-    this._floorText('A', g.xA, g.zAEnd + 0.9, 2.4);
+    this._floorText('B', g.xB + 1.1, g.zBEnd - 2.0, 2.4, -Math.PI / 2);
+    this._floorText('C', (g.xA + g.xCEnd) / 2 + 0.6, g.zC + 1.0, 2.4, 0);
+    this._floorText('A', g.xA, g.zAEnd + 0.9, 2.4, 0);
+    this._floorText('INBOUND', g.xI - 1.2, (g.dockZ[0] + g.z0) / 2, 3.0, Math.PI / 2);
   }
 
   _buildCranes() {
@@ -540,72 +559,79 @@ export class AutomatedWarehouse {
         mids.push(add(0.17, 0.05, 0.9, sx, -0.07, 0, M.rail, car));
         tines.push(add(0.14, 0.05, 0.95, sx, -0.03, 0, M.frame, car));
       }
-      root.position.set(g.pdX, 0, az);
+      root.position.set(g.pdX2, 0, az);
       this.root.add(root);
-      return { k, root, car, tines, mids, beacon, x: g.pdX, y: CH + 0.18, fork: 0, seq: new Seq(), load: null, state: 'Idle', jobs: 0, outs: 0 };
+      return { k, root, car, tines, mids, beacon, x: g.pdX2, y: CH + 0.18, fork: 0, seq: new Seq(), load: null, state: 'Idle', jobs: 0, rest: 100 + k * 150 };
     });
   }
 
-  /** 8 desk racks, 4 each side of A, their shelves toward it; where items go on them. */
+  /** 8 desk racks, 4 each side of A, their shelves toward it, with items on them. */
   _buildDesks(model) {
     const g = this.g;
-    const placesLocal = model ? shelfPlaces(model) : [];
+    const places = model ? shelfPlaces(model) : [];
     const fill = new THREE.MeshBasicMaterial({ color: 0x8fb7ff, transparent: true, opacity: 0.3, depthWrite: false });
     const edge = new THREE.MeshBasicMaterial({ color: 0x4f7fd6 });
-    this.itemGeo = new THREE.BoxGeometry(...ITEM);
-    this.desks = [];
-    this.rows = g.deskRows.map((z, r) => {
-      const row = { r, z, seq: new Seq(), busy: false, desks: [] };
+    const itemGeo = new THREE.BoxGeometry(...ITEM);
+    let n = 0;
+    for (const z of g.deskRows) {
       g.deskX.forEach((x, side) => {
-        const face = side === 0 ? -1 : 1; // toward A
+        const face = side === 0 ? 1 : -1; // toward A
         this._floorRect(x, z, 1.3, 1.35, fill, edge);
-        const n = this.desks.length + 1;
-        this._floorText(`DESK ${n}`, x - face * 0.95, z, 1.1, Math.PI / 2, '#8fb7ff');
-        let obj = null;
-        if (model) {
-          obj = model.clone();
-          obj.position.set(x, 0, z);
-          obj.rotation.y = -face * (Math.PI / 2); // -π/2: shelves toward +X
-          this.root.add(obj);
-          obj.updateMatrixWorld(true);
+        this._floorText(`DESK ${++n}`, x - face * 0.95, z, 1.1, Math.PI / 2, '#8fb7ff');
+        if (!model) return;
+        const obj = model.clone();
+        obj.position.set(x, 0, z);
+        obj.rotation.y = -face * (Math.PI / 2); // -π/2: shelves toward +X
+        this.root.add(obj);
+        for (const pl of places) {
+          if (Math.random() < 0.35) continue;
+          const item = new THREE.Mesh(itemGeo, this.cardMat);
+          item.castShadow = true;
+          item.position.copy(pl.pos);
+          item.rotation.set(pl.rx, 0, pl.rz);
+          obj.add(item);
         }
-        const d = { n, x, z, face, obj, places: placesLocal, items: placesLocal.map(() => null), useT: 0 };
-        this.desks.push(d);
-        row.desks.push(d);
       });
-      return row;
-    });
+    }
   }
 
-  _deskFree(d) {
-    return d.items.filter((x) => !x).length;
-  }
-
-  /** The 6 pallet places, in two columns either side of the AGV's lane below A. */
+  /** The 6 pallet places beyond A's end, each with a pallet (some cartons already taken). */
   _buildPlaces() {
     const g = this.g;
     const fill = new THREE.MeshBasicMaterial({ color: 0x5fc46a, transparent: true, opacity: 0.35, depthWrite: false });
     const edge = new THREE.MeshBasicMaterial({ color: 0x2f9a3e });
-    this.locs = [];
+    let n = 0;
     g.placeX.forEach((x, col) => {
       g.placeZ.forEach((z) => {
-        const name = `P${this.locs.length + 1}`;
         this._floorRect(x, z, 1.3, 1.5, fill, edge);
-        this._floorText(name, x + (col ? -1.05 : 1.05), z, 0.9, Math.PI / 2, '#2f9a3e');
-        // the AGV faces +X to the first column, -X to the second, from its lane
-        this.locs.push({ name, x, z, col, yaw: col ? -Math.PI / 2 : Math.PI / 2, pose: new THREE.Vector3(g.lane, 0, z), pallet: null, res: false, t: 0 });
+        this._floorText(`P${++n}`, x + (col ? 1.05 : -1.05), z, 0.9, Math.PI / 2, '#2f9a3e');
+        const p = this._makePallet(2 + Math.floor(Math.random() * 5));
+        p.position.set(x, 0, z);
+        p.rotation.set(0, Math.PI / 2, 0);
+        this.root.attach(p);
       });
     });
-    this._floorText('AGV', g.lane, g.placeZ[1] - 1.1, 1.2, Math.PI / 2);
+    // and a few pallets standing on the conveyors
+    for (const [x, z, yaw] of [
+      [g.xA, g.deskRows[1], 0],
+      [g.xA, g.deskRows[3], 0],
+      [g.xB, g.zC + 6.5, 0],
+      [(g.xB + g.xA) / 2, g.zC, Math.PI / 2],
+    ]) {
+      const p = this._makePallet();
+      p.position.set(x, CH, z);
+      p.rotation.set(0, yaw, 0);
+      this.root.attach(p);
+    }
   }
 
-  /** 6 hand trolleys parked by the -X wall. */
+  /** 6 hand trolleys parked at the C end, beside the desk racks. */
   _buildTrolleys(model) {
     const g = this.g;
     const fill = new THREE.MeshBasicMaterial({ color: 0xffd21f, transparent: true, opacity: 0.3, depthWrite: false });
     const edge = new THREE.MeshBasicMaterial({ color: 0xe0b000 });
     for (const x of g.trolleyX) {
-      for (const z of g.deskRows.slice(0, 3)) {
+      for (const z of g.trolleyZ) {
         this._floorRect(x, z, 0.75, 1.3, fill, edge);
         if (!model) continue;
         const t = model.clone();
@@ -637,132 +663,83 @@ export class AutomatedWarehouse {
     });
   }
 
-  // ---------------------------------------------------------------- the AGV
-  _initAgv(f) {
-    this.agv = f;
-    const g = this.g;
-    // first pallets: on all places but one, some cartons already taken
-    this.time = 0;
-    this.locs.forEach((l, i) => {
-      if (i !== 2) this._putLoc(l, this._makePallet(2 + Math.floor(Math.random() * 5)));
+  // ---------------------------------------------------------------- the truck
+  /** The truck at the back. */
+  _initDocks(docks) {
+    this.docks = (docks ?? []).map((d, i) => {
+      const dock = { ...d, n: i + 1, pallets: [], state: 'docked', t: 0 };
+      this._fillTruck(dock);
+      return dock;
     });
-    if (!f) return;
-    this.agvPark = new THREE.Vector3(g.lane, 0, g.placeZ[1]);
-    f.place(this.agvPark, Math.PI, null);
-    f.setLift(f.opts.travelHeight);
-    f.state = 'Waiting';
-    this.scene.add(f.root);
-    this.agvParked = true;
   }
 
-  _putLoc(loc, p) {
-    p.position.set(loc.x, 0, loc.z);
-    p.rotation.set(0, loc.yaw, 0);
-    loc.pallet = p;
-    loc.t = this.time;
-  }
-
-  /** Take a pallet (its bottom at y) facing yaw, from where the AGV stands at pose. */
-  _agvPick(pose, yaw, y, onAttach, status) {
-    return [
-      { type: 'drive', points: [pose.clone()], status },
-      { type: 'turn', yaw },
-      { type: 'lift', h: y + 0.03 },
-      { type: 'move', dist: IN },
-      { type: 'call', fn: onAttach },
-      { type: 'lift', h: y + 0.15 },
-      { type: 'move', dist: -IN },
-      { type: 'lift', h: 0.3 }, // carried low (it is lifted to the conveyor's height to put it on)
-    ];
-  }
-
-  _agvDrop(pose, yaw, y, onDetach, status) {
-    return [
-      { type: 'drive', points: [pose.clone()], status },
-      { type: 'turn', yaw },
-      { type: 'lift', h: y + 0.15 },
-      { type: 'move', dist: IN },
-      { type: 'lift', h: y + 0.03 },
-      { type: 'call', fn: onDetach },
-      { type: 'move', dist: -IN },
-      { type: 'lift', h: this.agv.opts.travelHeight },
-    ];
-  }
-
-  /** Steps that take the carried pallet p round to B's start and put it on (back into the store). */
-  _agvToB(p) {
-    const g = this.g;
-    return [
-      { type: 'until', test: () => this.loop.canMerge(0), status: 'Waiting for room on conveyor B' },
-      { type: 'drive', points: [new THREE.Vector3(g.lane, 0, g.zStub)], status: 'To conveyor B' },
-      ...this._agvDrop(new THREE.Vector3(g.stubX - FORK_CENTER - IN, 0, g.zStub), Math.PI / 2, CH, () => {
-        this.scene.attach(p);
-        this.loop.add(p, 0, { dest: this._pickAisle() });
-        this.stats.backIn++;
-      }, 'Putting it on conveyor B'),
-    ];
-  }
-
-  _agvIdle() {
-    const g = this.g;
-    const f = this.agv;
-    const head = this.loop.head();
-    const aPose = new THREE.Vector3(g.xA, 0, g.zAEnd + FORK_CENTER + IN);
-    const room = this.loop.canMerge(0) && this.stats.stored + this._inbound() < this.slots.length - 4;
-    if (head) {
-      const p = head;
-      const takeOff = (label) => this._agvPick(aPose, Math.PI, CH, () => { this.loop.remove(p); f.carriage.attach(p); }, label);
-      const empty = !this._cartons(p).length;
-      const to = !empty && this.locs.find((l) => !l.pallet && !l.res);
-      if (to) {
-        // 1) the pallet at A's end to a free place
-        to.res = true;
-        f.enqueue([
-          ...takeOff('Taking a pallet off A'),
-          ...this._agvDrop(to.pose, to.yaw, 0, () => { this.scene.attach(p); to.pallet = p; to.res = false; to.t = this.time; this.stats.toPlaces++; }, `To pallet place ${to.name}`),
-        ]);
-        this.agvParked = false;
-        return;
-      }
-      if (room && empty) {
-        // 2) an emptied pallet straight back into the store
-        f.enqueue([...takeOff('Taking the empty pallet off A'), ...this._agvToB(p)]);
-        this.agvParked = false;
-        return;
-      }
-      const old = this.locs.filter((l) => l.pallet && !l.res).sort((a, b) => a.t - b.t)[0];
-      if (room && old) {
-        // 3) all places taken: the pallet there longest back into the store, to make room
-        old.res = true;
-        const q = old.pallet;
-        f.enqueue([
-          ...this._agvPick(old.pose, old.yaw, 0, () => { f.carriage.attach(q); old.pallet = null; old.res = false; }, `Taking ${old.name} back into the store`),
-          ...this._agvToB(q),
-        ]);
-        this.agvParked = false;
-        return;
-      }
+  /** A truckload of pallets with cartons in the trailer, from its rear (local x = 0) forward. */
+  _fillTruck(dock) {
+    for (let i = 0; i < TRUCKLOAD; i++) {
+      const p = this._makePallet();
+      dock.truck.add(p);
+      p.position.set(-(0.75 + i * T_PITCH), dock.floor, 0);
+      p.rotation.set(0, -Math.PI / 2, 0);
+      dock.pallets.push(p);
     }
-    if (!this.agvParked) {
-      this.agvParked = true;
-      f.enqueue([
-        { type: 'drive', points: [this.agvPark.clone()], status: 'Waiting' },
-        { type: 'turn', yaw: Math.PI },
-      ]);
+  }
+
+  /**
+   * The trailer's moving floor pushes its pallets toward the rear, and the rear one out onto the
+   * dock conveyor (while the store has room); an emptied truck drives off and comes back full.
+   */
+  _docksUpdate(dt) {
+    const OUT = 0.65; // the rear pallet's centre past the trailer's rear: on the dock conveyor
+    const full = this.stats.stored + this._inbound() >= this.slots.length - 6;
+    for (const d of this.docks) {
+      if (d.state === 'docked') {
+        const front = d.pallets[0];
+        if (!front) {
+          d.state = 'leaving';
+          d.t = 0;
+          continue;
+        }
+        if (front.position.x < OUT) {
+          const s = Math.min(OUT - front.position.x, 0.45 * dt);
+          for (const p of d.pallets) p.position.x += s;
+          d.moving = true;
+        } else if (!full && this.inbound.canMerge(0)) {
+          d.pallets.shift();
+          this.scene.attach(front);
+          this.inbound.add(front, 0, { dest: this._pickAisle() });
+          this.stats.unloaded++;
+        } else d.moving = false;
+        continue;
+      }
+      d.t += dt;
+      const k = Math.min(1, d.t / 9);
+      const e = k * k * (3 - 2 * k);
+      if (d.state === 'leaving') {
+        d.truck.position.x = d.rearX + 28 * e;
+        if (k >= 1) (d.state = 'away'), (d.t = 0), this._fillTruck(d);
+      } else if (d.state === 'away') {
+        if (d.t > 6) (d.state = 'arriving'), (d.t = 0);
+      } else if (d.state === 'arriving') {
+        d.truck.position.x = d.rearX + 28 * (1 - e);
+        if (k >= 1) {
+          d.state = 'docked';
+          this.stats.trucks++;
+        }
+      }
     }
   }
 
   /** Pallets on their way into the store. */
   _inbound() {
-    return this.loop.items.filter((it) => typeof it.dest === 'number').length + this.inC.reduce((n, c) => n + c.count, 0);
+    return this.inbound.count + this.backC.reduce((n, c) => n + c.count, 0);
   }
 
-  /** The aisle a pallet going back is stored in: the most free locations, least queued. */
+  /** The aisle a pallet coming in is stored in: the most free locations, least queued. */
   _pickAisle() {
     let best = -Infinity, k = 0;
     this.g.aisleZ.forEach((_, a) => {
       const free = this.slots.filter((s) => s.aisle === a && !s.occ && !s.res).length;
-      const queued = this.inC[a].count + this.loop.items.filter((it) => it.dest === a).length;
+      const queued = this.backC[a].count + this.inbound.items.filter((it) => it.dest === a).length;
       const score = free - queued * 40;
       if (score > best) (best = score), (k = a);
     });
@@ -774,159 +751,78 @@ export class AutomatedWarehouse {
     return `${s.aisle + 1}-${String(s.i + 1).padStart(2, '0')}-${s.l + 1}${s.side < 0 ? 'L' : 'R'}`;
   }
 
-  /** Pallets out of the store on their way along the loop (being retrieved, on it, at A's end). */
-  _outbound() {
-    return (
-      this.cranes.reduce((n, c) => n + (c.retrieving ? 1 : 0), 0) +
-      this.outC.reduce((n, c) => n + c.count, 0) +
-      this.loop.items.filter((it) => typeof it.dest !== 'number').length
-    );
-  }
-
   _craneIdle(c) {
     const g = this.g;
     const sp = { x: 2.8, y: 0.9 };
     const fk = { fork: 0.7 };
     const say = (t) => (c.state = t);
-    const p = this.inC[c.k].head();
-    if (p) {
-      // store: one of the free locations nearest the front end
-      const free = this.slots.filter((s) => s.aisle === c.k && !s.occ && !s.res);
-      if (!free.length) return;
-      free.sort((a, b) => a.x - b.x + (a.l - b.l) * 0.3);
+    const free = this.slots.filter((s) => s.aisle === c.k && !s.occ && !s.res);
+    // store a pallet from the trucks, near the back
+    const p = this.backC[c.k].head();
+    if (p && free.length) {
+      free.sort((a, b) => b.x - a.x + (a.l - b.l) * 0.3);
       const s = free[Math.floor(Math.random() * Math.min(10, free.length))];
       s.res = true;
       c.jobs++;
       c.seq.push(
-        tween(c, { x: g.pdX, y: CH + 0.06 }, sp, 'Going to the infeed', say),
+        tween(c, { x: g.pdX2, y: CH + 0.06 }, sp, 'Going to the infeed', say),
         tween(c, { fork: -g.lineOff }, fk, 'Taking the pallet', say),
-        { fn: () => { this.inC[c.k].remove(p); c.load = p; } },
+        { fn: () => { this.backC[c.k].remove(p); c.load = p; } },
         tween(c, { y: CH + 0.18 }, { y: 0.3 }),
         tween(c, { fork: 0 }, fk),
         tween(c, { x: s.x, y: s.y + 0.18 }, sp, `Storing in ${this.label(s)}`, say),
         tween(c, { fork: s.side * g.lineOff }, fk),
         tween(c, { y: s.y + 0.06 }, { y: 0.3 }),
-        { fn: () => { c.load = null; s.res = false; this._show(s, true, this._cartons(p).length === 0); p.removeFromParent(); } },
+        { fn: () => { c.load = null; s.res = false; this._show(s, true); p.removeFromParent(); this.stats.stored2++; } },
         tween(c, { fork: 0 }, fk, 'Idle', say),
       );
       return;
     }
-    // retrieve a pallet with cartons for the desk racks, spread over the aisles
-    if (this._outbound() >= 4) return;
-    if (this.outC[c.k].count >= 1) return;
-    if (c.outs > Math.min(...this.cranes.map((q) => q.outs))) return;
-    const occ = this.slots.filter((s) => s.aisle === c.k && s.occ && !s.empty && !s.res);
-    if (!occ.length) return;
+    // nothing to store: now and then move a pallet to another location in the aisle
+    if ((c.rest -= 1) > 0) return;
+    c.rest = 200 + Math.floor(Math.random() * 600); // frames
+    const occ = this.slots.filter((s) => s.aisle === c.k && s.occ && !s.res);
+    if (!occ.length || !free.length) return;
     const s = occ[Math.floor(Math.random() * occ.length)];
-    s.res = true;
-    c.retrieving = true;
+    const t = free[Math.floor(Math.random() * free.length)];
+    s.res = t.res = true;
     c.jobs++;
-    c.outs++;
     c.seq.push(
-      tween(c, { x: s.x, y: s.y + 0.06 }, sp, `Retrieving ${this.label(s)}`, say),
+      tween(c, { x: s.x, y: s.y + 0.06 }, sp, `Rearranging: ${this.label(s)}`, say),
       tween(c, { fork: s.side * g.lineOff }, fk),
       {
         fn: () => {
-          const q = this._makePallet();
-          q.position.set(s.x, s.y, s.z);
+          const o = this._makePallet(s.empty ? 0 : CARTONS);
+          o.position.set(s.x, s.y, s.z);
+          t.empty = s.empty;
           this._show(s, false);
-          c.load = q;
+          c.load = o;
         },
       },
       tween(c, { y: s.y + 0.18 }, { y: 0.3 }),
       tween(c, { fork: 0 }, fk),
-      tween(c, { x: g.pdX, y: CH + 0.18 }, sp, 'To the outfeed', say),
-      { until: () => this.outC[c.k].canAccept() },
-      tween(c, { fork: g.lineOff }, fk),
-      tween(c, { y: CH + 0.06 }, { y: 0.3 }),
-      { fn: () => { const q = c.load; c.load = null; this.outC[c.k].add(q); s.res = false; c.retrieving = false; this.stats.out++; } },
+      tween(c, { x: t.x, y: t.y + 0.18 }, sp, `Rearranging: ${this.label(s)} → ${this.label(t)}`, say),
+      tween(c, { fork: t.side * g.lineOff }, fk),
+      tween(c, { y: t.y + 0.06 }, { y: 0.3 }),
+      { fn: () => { const o = c.load; c.load = null; s.res = t.res = false; this._show(t, true, t.empty); o.removeFromParent(); this.stats.moved++; } },
       tween(c, { fork: 0 }, fk, 'Idle', say),
     );
-  }
-
-  // ---------------------------------------------------------------- the loop and the desk racks
-  _loopUpdate(dt) {
-    const L = this.loop;
-    // outfeeds join B where there is room
-    this.outC.forEach((c, k) => {
-      const p = c.head();
-      if (p && L.canMerge(this.mergeS[k])) {
-        c.remove(p);
-        L.add(p, this.mergeS[k], { dest: 'desks', stop: this.rowS[0], row: 0 });
-      }
-    });
-    // pallets going back in turn off into their aisle's infeed
-    for (const it of [...L.items]) {
-      if (typeof it.dest !== 'number') continue;
-      if (it.stop == null) it.stop = this.divertS[it.dest];
-      if (L.atStop(it) && this.inC[it.dest].canAccept()) {
-        L.remove(it.p);
-        this.inC[it.dest].add(it.p);
-      }
-    }
-    // at a row of desk racks: a carton for each one with room, unpacked onto its shelves
-    for (const it of L.items) {
-      if (it.dest !== 'desks' || !L.atStop(it) || it.busy) continue;
-      const row = this.rows[it.row];
-      if (row.busy) continue;
-      it.busy = row.busy = true;
-      const cs = this._cartons(it.p).slice();
-      for (const d of row.desks) {
-        if (!cs.length || this._deskFree(d) < PER_CARTON || Math.random() > 0.85) continue;
-        const c = cs.pop();
-        const spots = [];
-        for (let k = 0; k < d.items.length && spots.length < PER_CARTON; k++) if (!d.items[k]) spots.push(k);
-        spots.forEach((k) => (d.items[k] = 'res'));
-        row.seq.push(
-          { fn: () => this.scene.attach(c) },
-          flyTo(() => c, () => new THREE.Vector3(d.x + d.face * 0.85, 1.0, d.z), 1.0, 0.35),
-        );
-        for (const k of spots) {
-          const pl = d.places[k];
-          let item = null;
-          row.seq.push(
-            {
-              fn: () => {
-                item = new THREE.Mesh(this.itemGeo, this.cardMat);
-                item.castShadow = true;
-                c.getWorldPosition(item.position);
-                item.position.y += 0.3;
-                this.scene.add(item);
-              },
-            },
-            flyTo(() => item, () => d.obj.localToWorld(pl.pos.clone()), 0.45, 0.1),
-            {
-              fn: () => {
-                d.obj.attach(item);
-                item.position.copy(pl.pos);
-                item.rotation.set(pl.rx, 0, pl.rz);
-                d.items[k] = item;
-                this.stats.items++;
-              },
-            },
-          );
-        }
-        row.seq.push({ fn: () => { c.removeFromParent(); this.stats.cartons++; } }); // the empty carton goes
-      }
-      row.seq.push(wait(0.6), {
-        fn: () => {
-          it.busy = row.busy = false;
-          it.row++;
-          it.stop = it.row < this.rows.length ? this.rowS[it.row] : null;
-          if (it.stop == null) it.dest = 'done';
-        },
-      });
-    }
-    for (const row of this.rows) row.seq.update(dt);
-    L.update(dt);
   }
 
   // ---------------------------------------------------------------- per frame
   update(dt) {
     this.time += dt;
-    for (const c of this.inC) c.update(dt);
-    for (const c of this.outC) c.update(dt);
-    this._loopUpdate(dt);
+    // the inbound conveyor turns each pallet off into its aisle's infeed
+    for (const it of [...this.inbound.items]) {
+      if (it.stop == null) it.stop = this.backS[it.dest];
+      if (this.inbound.atStop(it) && this.backC[it.dest].canAccept()) {
+        this.inbound.remove(it.p);
+        this.backC[it.dest].add(it.p);
+      }
+    }
+    this.inbound.update(dt);
+    for (const c of this.backC) c.update(dt);
+    this._docksUpdate(dt);
 
     for (const c of this.cranes) {
       if (!c.seq.busy) this._craneIdle(c);
@@ -936,21 +832,6 @@ export class AutomatedWarehouse {
       for (const t of c.tines) t.position.z = c.fork;
       for (const m of c.mids) m.position.z = c.fork / 2;
       if (c.load) c.load.position.set(c.x, c.y - 0.06, this.g.aisleZ[c.k] + c.fork);
-    }
-    if (this.agv) {
-      this.agv.update(dt);
-      if (!this.agv.busy) this._agvIdle();
-    }
-    // the desk racks' items are used up (picked for orders) one by one
-    for (const d of this.desks) {
-      const full = d.items.filter((x) => x && x !== 'res');
-      if (!full.length) continue;
-      if ((d.useT += dt) < 15 + (d.n % 4) * 2.5) continue;
-      d.useT = 0;
-      const k = d.items.indexOf(full[Math.floor(Math.random() * full.length)]);
-      d.items[k].removeFromParent();
-      d.items[k] = null;
-      this.stats.used++;
     }
 
     // crane beacons flash while they move
@@ -964,20 +845,16 @@ export class AutomatedWarehouse {
     const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
     const n = this.slots.length;
     const st = this.stats.stored;
-    const empty = this.slots.filter((s) => s.empty).length;
-    const used = this.locs.filter((l) => l.pallet).length;
-    const items = this.desks.reduce((k, d) => k + d.items.filter((x) => x && x !== 'res').length, 0);
-    const cap = this.desks.reduce((k, d) => k + d.items.length, 0);
+    const word = { leaving: 'leaving', away: 'no truck', arriving: 'arriving' };
+    const trucks = this.docks.map((d) => `${d.state === 'docked' ? `${d.pallets.length} pallets` : word[d.state]}`).join(' · ');
     return `
       <div class="kv">
-        <span>Stock</span><span>${st} / ${n} pallets (${empty} empty)
+        <span>Stock</span><span>${st} / ${n} pallets
           <div class="bar"><i style="width:${Math.round((st / n) * 100)}%"></i></div></span>
         ${this.cranes.map((c) => `<span>SRM ${c.k + 1}</span><span>${esc(c.state)}</span>`).join('')}
-        <span>B · C · A</span><span>${this.loop.count} pallets on the conveyors</span>
-        <span>Desk racks</span><span>${items} / ${cap} items on the shelves</span>
-        <span>AGV</span><span>${esc(this.agv?.state ?? '—')}</span>
-        <span>Places</span><span>${used} / ${this.locs.length} with a pallet</span>
-        <span>Total</span><span>${this.stats.out} pallets out · ${this.stats.cartons} cartons unpacked · ${this.stats.used} items used · ${this.stats.toPlaces} pallets to the places · ${this.stats.backIn} back in</span>
+        <span>Trucks</span><span>${trucks || '—'}</span>
+        <span>Inbound</span><span>${this._inbound()} pallets on the conveyors</span>
+        <span>Total</span><span>${this.stats.trucks} trucks · ${this.stats.unloaded} pallets unloaded · ${this.stats.stored2} stored · ${this.stats.moved} rearranged</span>
       </div>`;
   }
 }

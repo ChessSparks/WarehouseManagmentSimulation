@@ -96,8 +96,7 @@ async function main() {
     ? new AutomatedWarehouse({
         scene, geo: layout.asrs, renderer,
         models: { pallet, deskRack, trolley },
-        // driverless, for the pallet places: quicker to turn and lift than the driven forklift
-        agv: new Forklift(forkliftModel.clone(), { ...cfg.forklift, turnSpeed: 2.2, liftSpeed: 1.4, creep: 1.0 }),
+        docks: env.asrsDocks,
       })
     : null;
 
@@ -138,6 +137,7 @@ async function main() {
   if (line?.pal) workers.push(new PalletJackOperator({ rules, parent: scene, line, layout, log }));
   if (deskRack) workers.push(new Picker({ rules, parent: scene, layout, model: deskRack, log }));
   ui.attachWorkers?.(workers);
+  window.__sim = { line, dispatcher, forklift, layout, asrs, yard }; window.__sim2 = { rules, workers, camera, controls }; // TEMP-DEBUG
 
   camera.position.set(bounds.xMin - 6, 26, center.z + 30);
   controls.target.copy(center);
@@ -164,11 +164,13 @@ async function main() {
     const g = layout.asrs;
     let v = 0;
     document.getElementById('btn-asrs-view').onclick = () => {
-      // 0: over the whole AS/RS, 1: conveyor A, the desk racks and the pallet places, 2: down a crane aisle
+      // 0: over the whole AS/RS, 1: the conveyors, the desk racks and the pallet places, 2: down a
+      // crane aisle, 3: the truck unloaded at the back
       const views = [
         [new THREE.Vector3(g.x0 - 6, 16, g.z0 - 8), new THREE.Vector3((g.x0 + g.x1) / 2, 2, (g.z0 + g.z1) / 2)],
-        [new THREE.Vector3(g.xB - 0.5, 8, g.z1 - 0.8), new THREE.Vector3(g.xA - 1.5, 0.6, (g.z0 + g.z1) / 2 - 1)],
-        [new THREE.Vector3(g.xB + 0.8, 4.5, g.aisleZ[1] + 0.6), new THREE.Vector3(g.xR1 - 6, 3, g.aisleZ[1])],
+        [new THREE.Vector3(g.pdX - 0.5, 8, g.z1 - 0.8), new THREE.Vector3(g.xA - 0.5, 0.6, (g.z0 + g.z1) / 2 - 1)],
+        [new THREE.Vector3(g.pdX + 0.8, 4.5, g.aisleZ[1] + 0.6), new THREE.Vector3(g.xR1 - 6, 3, g.aisleZ[1])],
+        [new THREE.Vector3(g.xI - 1.0, 9, g.z0 + 0.8), new THREE.Vector3(g.x1 - 2, 0.6, g.dockZ[0])],
       ];
       const [pos, target] = views[v++ % views.length];
       ui.flyTo(pos, target);

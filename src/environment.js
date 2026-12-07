@@ -380,6 +380,22 @@ export function buildEnvironment(scene, layout, renderer) {
     line(x1, z - hz, x1, z + hz, 0.12, yellowPaint, INSIDE);
     floorText('LOADING', '#f2c200', x0 - 0.45, z, Math.PI / 2);
   }
+  // the AS/RS is filled from a truck at its back (+X): an open trailer backed up to its dock door,
+  // its rear just inside; its moving floor pushes the pallets onto the dock conveyor (asrs.js)
+  const asrsGeo = layout.asrs;
+  const asrsDocks = [];
+  (asrsGeo?.dockZ ?? []).forEach((z, k) => {
+    line(xMax + 0.3, z - 2.1, xMax + 19, z - 2.1, 0.15, paint);
+    line(xMax + 0.3, z + 2.1, xMax + 19, z + 2.1, 0.15, paint);
+    for (const sz of [-1, 1]) box(0.3, 4.6, 0.3, dockMat, xMax + 0.15, 2.3, z + sz * 1.65, root);
+    box(0.3, 0.4, 3.6, dockMat, xMax + 0.15, 4.6, z, root);
+    for (const sz of [-1, 1]) box(0.2, 0.45, 0.25, tyre, xMax + 0.1, 1.05, z + sz * 1.2, root);
+    const t = truck(k + 5, true, true);
+    t.rotation.y = Math.PI;
+    t.position.set(RX, 0, z);
+    root.add(t);
+    asrsDocks.push({ truck: t, z, rearX: RX, floor: 1.25 });
+  });
   // a truck on its way in, by the gate
   const parked = truck(3, true);
   parked.rotation.y = Math.PI / 2;
@@ -702,6 +718,17 @@ export function buildEnvironment(scene, layout, renderer) {
     const sh = box(0.08, 4.4, 3.0, shutterMat, xMax - 0.04, dockOpen[k] ? 6.0 : 2.2, z, onWall(rooms[0], 'x1'));
     if (dockOpen[k]) sh.scale.y = 0.25;
   });
+  // the AS/RS's dock door: its number over it inside, the shutter rolled up
+  asrsDocks.forEach(({ z }, k) => {
+    const num = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.2, 0.45),
+      new THREE.MeshBasicMaterial({ map: signTex(`IN ${k + 1}`, '#1f2a36') }),
+    );
+    num.position.set(xMax - 0.05, 5.0, z);
+    num.rotation.y = -Math.PI / 2;
+    onWall(rooms[1], 'x1').add(num);
+    box(0.08, 4.4, 3.0, shutterMat, xMax - 0.04, 6.0, z, onWall(rooms[1], 'x1')).scale.y = 0.25;
+  });
   for (const r of rooms) {
     for (let x = r.x0 + 4; x < r.x1 - 2; x += 12) {
       extinguisher(x, r.z0 + 0.02, 0, 1, onWall(r, 'z0'));
@@ -724,6 +751,7 @@ export function buildEnvironment(scene, layout, renderer) {
 
   return {
     loadBay, // the truck being loaded behind the warehouse (yardloading.js)
+    asrsDocks, // the truck at the AS/RS's dock door (asrs.js unloads it)
     /** The roof steel only from inside a hall (below the roof), so the view from above stays clear. */
     update(camera) {
       const c = camera.position;

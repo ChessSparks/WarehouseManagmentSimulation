@@ -567,8 +567,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   room(wallX, xMax, zMin, zMax, [...(pc ? ['minX'] : []), ...(asrs ? ['minZ'] : [])], {
     maxX: dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })),
   });
-  // the AS/RS: no openings (it runs on its own)
-  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, ['maxZ']);
+  // the AS/RS: dock doors in its back wall (+X), where it is filled from trucks
+  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, ['maxZ'], { maxX: asrs.dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })) });
   if (pc) room(pX0, wallX, zTop, zBot, annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']);
   const storeSlots = [];
   if (annexDoor >= 0) {
