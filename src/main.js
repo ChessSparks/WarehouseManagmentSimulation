@@ -137,7 +137,6 @@ async function main() {
   if (line?.pal) workers.push(new PalletJackOperator({ rules, parent: scene, line, layout, log }));
   if (deskRack) workers.push(new Picker({ rules, parent: scene, layout, model: deskRack, log }));
   ui.attachWorkers?.(workers);
-  window.__sim = { line, dispatcher, forklift, layout, asrs, yard }; window.__sim2 = { rules, workers, camera, controls }; // TEMP-DEBUG
 
   camera.position.set(bounds.xMin - 6, 26, center.z + 30);
   controls.target.copy(center);
