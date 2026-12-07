@@ -348,6 +348,15 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       <br>${P.stacked} cartons palletized · ${P.pallets} pallets finished`;
   }
 
+  let workers = [];
+  ui.attachWorkers = (w) => (workers = w);
+  /** People on foot in the rack warehouse: pallet jack operator, picker. */
+  function peopleSummary() {
+    return workers
+      .map((w) => `${esc(w.name)}: ${esc(w.state)}${w.moved !== undefined ? ` · ${w.moved} pallets stored` : ''}${w.picked !== undefined ? ` · ${w.picked} items picked` : ''}`)
+      .join('<br>');
+  }
+
   function prodSummary() {
     const P = layout.production;
     const racks = P.slots.filter((s) => s.rack);
@@ -431,6 +440,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
           <span>Empties</span><span>${e ? statusBadge(e) : '—'}</span>
           <span>Total</span><span>${line.picked} cartons depalletized</span>
           ${line.pal ? `<span>Palletizing</span><span>${palSummary()}</span>` : ''}
+          ${workers.length ? `<span>On foot</span><span>${peopleSummary()}</span>` : ''}
         </div>`;
     }
 

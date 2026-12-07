@@ -74,7 +74,7 @@ function bubble() {
 }
 
 /** Simple jointed worker figure, facing +Z: hips > torso/head/arms, hips > thighs > shins. */
-function buildFigure(colors) {
+export function buildFigure(colors) {
   const m = (color, rough = 0.7) => new THREE.MeshStandardMaterial({ color, roughness: rough });
   const skin = m(0xe0b08a), trousers = m(0x283244), vest = m(colors.vest, 0.5), shirt = m(colors.shirt);
   const stripe = m(0xd9dde2, 0.3), shoe = m(0x16181c), helmet = m(colors.helmet, 0.35), hair = m(0x3b2a1e);
@@ -296,9 +296,10 @@ export class WallConveyor {
  * Cycle: when an incoming rack holds cartons, the operator pushes the hand trolley along the
  * walkway to it, parks it out of the AMR's lane, takes up to four cartons one by one from the
  * rack and puts them on the trolley, then pushes it back. Then the operator takes the loaded
- * trolley round all three desk racks (SmartRacks), parking it right beside each one; every
- * carton is commissioned on every rack (workTime s each, the bubble wrap growing a stage at a
- * time; a "Commissioning" bubble shows). Then they pull the trolley to the long conveyor at the
+ * trolley to the first desk rack (SmartRack) that nobody is working at, parks it right beside
+ * it and commissions every carton there (workTime s each, wrapped in bubble wrap; a
+ * "Commissioning" bubble shows). Both operators work at the same time, each at their own desk
+ * rack. Then they pull the trolley to the long conveyor at the
  * wall behind their back, put the cartons on it and push the empty trolley home.
  * The AMR has right of way in its corridor:
  * operators wait at its edge.
@@ -481,85 +482,106 @@ export class Operator {
   }
 
   /**
-   * Commissioning trip with the loaded trolley. Every carton is commissioned on all three desk
-   * racks (SmartRacks): the operator pushes the trolley along the left walkway to DESK-3, parks
-   * it right beside the rack and works each carton there (taken from the trolley and put back),
-   * then moves the trolley on to DESK-2 and DESK-1 and does the same. From DESK-1 they pull the
-   * trolley up to the conveyor behind the operators, put the cartons on the belt and push the
-   * empty trolley home. The whole trip is reserved at once, so the operators never block each
-   * other halfway.
+   * Commissioning trip with the loaded trolley: to the first desk rack (SmartRack) nobody is
+   * using, DESK-1 first. The operator pushes the trolley along the left walkway, parks it right
+   * beside the rack and commissions every carton there (taken from the trolley, wrapped and put
+   * back), then pulls the trolley to the conveyor behind the operators, puts the cartons on the
+   * belt and pushes the empty trolley home. Both operators work at the same time, each at their
+   * own desk rack.
+   *
+   * The floor is reserved leg by leg: the way to the desk rack (taken at once from home), the
+   * working place at the rack (held while working), and the way to the conveyor and home (taken
+   * at once from the rack). The walkway passes clear of a working operator and of the homes, so
+   * a leg can only wait for someone who is moving, never for someone waiting in turn.
    */
   _planCommission() {
+    const use = (this.prod.deskUse ??= new Map()); // desk label → operator working there
+    this.queue.push({
+      type: 'until',
+      test: () => {
+        let blocker = null;
+        for (const d of this.place.desks) {
+          if (use.get(d.label)) continue;
+          const leg = this._deskLegs(d);
+          if (this.traffic.acquire(this, leg.to)) {
+            use.set(d.label, this);
+            this.queue.push(...this._deskSteps(d, leg));
+            return true;
+          }
+          blocker ??= this.traffic.blocker(this, leg.to);
+        }
+        this.state = blocker ? `Waiting for ${blocker.name} to clear the way (to a desk rack)` : 'Waiting for a free desk rack';
+        return false;
+      },
+    });
+  }
+
+  /** Floor cells of a commissioning trip to desk rack d, per leg. */
+  _deskLegs(d) {
     const pl = this.place;
     const home = pl.trolleyHome.clone().setZ(pl.trolleyHome.z - (HANDLE - PIVOT)); // pivot at home
     const lane = (z) => new THREE.Vector3(pl.lane, 0, z);
-    const order = [...pl.desks].sort((a, b) => b.park.z - a.park.z); // DESK-3 → DESK-1, toward the belt
+    const grab = d.park.clone().setX(d.park.x + PIVOT); // operator at the handle of the parked trolley
     const beltP = lane(pl.beltPivotZ);
-    const cells = new Set(this.homeCells);
-    const first = order[0];
-    Traffic.push(cells, [home, lane(home.z), lane(first.park.z), first.park], pl.yaw, -Math.PI / 2);
-    order.forEach((d, i) => {
-      Traffic.walk(cells, [d.park.clone().setX(d.park.x + PIVOT), d.face]);
-      Traffic.push(cells, [d.park, lane(d.park.z)], -Math.PI / 2, -Math.PI / 2, true);
-      const next = order[i + 1];
-      if (next) {
-        Traffic.push(cells, [lane(d.park.z), lane(next.park.z)], -Math.PI / 2, 0, true);
-        Traffic.push(cells, [lane(next.park.z), next.park], 0, -Math.PI / 2);
-      } else Traffic.push(cells, [lane(d.park.z), beltP], -Math.PI / 2, 0, true);
-    });
-    Traffic.circle(cells, beltP.clone().setZ(beltP.z - PIVOT), 0.4);
-    Traffic.push(cells, [beltP, lane(home.z), home], 0, pl.yaw);
+    // working place: the operator at the rack and the parked trolley
+    const work = new Set();
+    Traffic.circle(work, d.face, 0.4);
+    Traffic.circle(work, d.park.clone().setX(d.park.x - (HANDLE - PIVOT - 0.25)), 0.4);
+    Traffic.circle(work, d.park.clone().setX(d.park.x - (HANDLE - PIVOT + 0.25)), 0.4);
+    const to = new Set([...this.homeCells, ...work]);
+    Traffic.push(to, [home, lane(home.z), lane(d.park.z), d.park], pl.yaw, -Math.PI / 2);
+    Traffic.walk(to, [grab, d.face]);
+    // from the rack: pull the trolley out, along the walkway to the conveyor, unload, home
+    const away = new Set(this.homeCells);
+    Traffic.push(away, [lane(d.park.z), beltP], -Math.PI / 2, 0, true);
+    Traffic.circle(away, beltP.clone().setZ(beltP.z - PIVOT), 0.4);
+    Traffic.push(away, [beltP, lane(home.z), home], 0, pl.yaw);
+    const back = new Set(away);
+    Traffic.walk(back, [d.face, grab]);
+    Traffic.push(back, [d.park, lane(d.park.z)], -Math.PI / 2, -Math.PI / 2, true);
+    return { home, lane, grab, beltP, work, to, back, away };
+  }
 
-    const steps = [
-      this._reserve(cells, 'commissioning trip'),
-      { type: 'call', fn: () => this._grab(), status: `Pushing the trolley to ${first.label}` },
-      { type: 'push', points: [lane(home.z), lane(first.park.z), first.park.clone()], status: `Pushing the trolley to ${first.label}` },
-      { type: 'call', fn: () => this._release() },
-    ];
+  _deskSteps(d, { home, lane, grab, beltP, work, to, back, away }) {
+    const pl = this.place;
+    const use = this.prod.deskUse;
     const k = this.trolleyLoad;
-    order.forEach((d, i) => {
-      const c = d.park.clone().setX(d.park.x - (HANDLE - PIVOT)); // parked trolley's centre
-      const toTrolley = Math.atan2(c.x - d.face.x, c.z - d.face.z);
-      const stage = `${i + 1}/${order.length}`;
-      steps.push({ type: 'walk', points: [d.face.clone()], status: `At ${d.label} (commissioning step ${stage})` });
-      for (let j = 0; j < k; j++) {
-        steps.push(
-          { type: 'turn', yaw: toTrolley, status: `Taking carton ${j + 1}/${k} from the trolley` },
-          { type: 'reach', to: 1 },
-          { type: 'call', fn: () => this._takeFromTrolley((b) => (b.userData.stage ?? 0) === i) },
-          { type: 'reach', to: 0 },
-          { type: 'turn', yaw: -Math.PI / 2 },
-          {
-            type: 'wrap', t: this.opts.workTime, stage: i, of: order.length,
-            status: `Commissioning at ${d.label} (step ${stage}): carton ${j + 1}/${k}`,
-          },
-          { type: 'turn', yaw: toTrolley, status: 'Putting it back on the trolley' },
-          { type: 'reach', to: 1 },
-          { type: 'call', fn: () => this._putOnTrolley() },
-          { type: 'reach', to: 0 },
-        );
-      }
-      const next = order[i + 1];
+    const c = d.park.clone().setX(d.park.x - (HANDLE - PIVOT)); // parked trolley's centre
+    const toTrolley = Math.atan2(c.x - d.face.x, c.z - d.face.z);
+    const steps = [
+      { type: 'call', fn: () => this._grab(), status: `Pushing the trolley to ${d.label}` },
+      { type: 'push', points: [lane(home.z), lane(d.park.z), d.park.clone()], status: `Pushing the trolley to ${d.label}` },
+      { type: 'call', fn: () => this._release() },
+      { type: 'walk', points: [d.face.clone()], status: `At ${d.label}` },
+      // only the working place stays reserved
+      { type: 'call', fn: () => this.traffic.release(this, [...to].filter((key) => !work.has(key))) },
+    ];
+    for (let j = 0; j < k; j++) {
       steps.push(
-        { type: 'walk', points: [d.park.clone().setX(d.park.x + PIVOT)], status: next ? `Moving the trolley on to ${next.label}` : 'Taking the trolley to the conveyor' },
+        { type: 'turn', yaw: toTrolley, status: `Taking carton ${j + 1}/${k} from the trolley` },
+        { type: 'reach', to: 1 },
+        { type: 'call', fn: () => this._takeFromTrolley((b) => !b.userData.wrapped) },
+        { type: 'reach', to: 0 },
         { type: 'turn', yaw: -Math.PI / 2 },
-        { type: 'call', fn: () => this._grab() },
-        { type: 'push', reverse: true, points: [lane(d.park.z)], status: 'Pulling the trolley out' },
+        { type: 'wrap', t: this.opts.workTime, stage: 0, of: 1, status: `Commissioning at ${d.label}: carton ${j + 1}/${k}` },
+        { type: 'turn', yaw: toTrolley, status: 'Putting it back on the trolley' },
+        { type: 'reach', to: 1 },
+        { type: 'call', fn: () => this._putOnTrolley() },
+        { type: 'reach', to: 0 },
       );
-      if (next) {
-        steps.push(
-          { type: 'push', reverse: true, points: [lane(next.park.z)], status: `Moving the trolley on to ${next.label}` },
-          { type: 'push', points: [next.park.clone()], status: `Parking the trolley at ${next.label}` },
-          { type: 'call', fn: () => this._release() },
-        );
-      } else {
-        steps.push(
-          { type: 'push', reverse: true, points: [beltP.clone()], status: 'Pulling the trolley to the conveyor' },
-          { type: 'uturn', yaw: pl.yaw },
-          { type: 'call', fn: () => this._release() },
-        );
-      }
-    });
+    }
+    steps.push(
+      this._reserve(back, 'to the conveyor', work),
+      { type: 'walk', points: [grab.clone()], status: 'Taking the trolley to the conveyor' },
+      { type: 'turn', yaw: -Math.PI / 2 },
+      { type: 'call', fn: () => this._grab() },
+      { type: 'push', reverse: true, points: [lane(d.park.z)], status: 'Pulling the trolley out' },
+      // the desk rack is free for the next one
+      { type: 'call', fn: () => (use.delete(d.label), this.traffic.release(this, [...back].filter((key) => !away.has(key)))) },
+      { type: 'push', reverse: true, points: [beltP.clone()], status: 'Pulling the trolley to the conveyor' },
+      { type: 'uturn', yaw: pl.yaw },
+      { type: 'call', fn: () => this._release() },
+    );
     for (let j = 0; j < k; j++) {
       steps.push(
         { type: 'reach', to: 1, status: `Unloading the trolley onto the conveyor (${j + 1}/${k})` },
@@ -577,9 +599,9 @@ export class Operator {
       { type: 'call', fn: () => this._grab(), status: 'Pushing the empty trolley back' },
       { type: 'push', points: [lane(home.z), home], status: 'Pushing the empty trolley back' },
       { type: 'uturn', yaw: pl.yaw },
-      { type: 'call', fn: () => (this._release(), this.traffic.release(this, cells)) },
+      { type: 'call', fn: () => (this._release(), this.traffic.release(this, away)) },
     );
-    this.queue.push(...steps);
+    return steps;
   }
 
   // ------------------------------------------------------------------ handling

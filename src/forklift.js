@@ -11,6 +11,7 @@ const WHEEL_RADIUS = { WheelFL: 0.33, WheelFR: 0.33, WheelRL: 0.25, WheelRR: 0.2
  *   { type: 'lift', h }         raise/lower the fork carriage to height h
  *   { type: 'call', fn }        run a callback
  *   { type: 'wait', t }         pause
+ *   { type: 'until', test }     wait for a condition
  * Every action may carry a `status` string shown in the UI.
  * Local +Z is the front (fork side), heading yaw = atan2(dx, dz).
  */
@@ -103,11 +104,17 @@ export class Forklift {
   _step(a, dt) {
     switch (a.type) {
       case 'drive': return this._drive(a, dt);
-      case 'turn': return this._turnToward(a.yaw, dt);
+      case 'turn': {
+        // nobody close by while turning on the spot (the forks swing round)
+        const why = Math.abs(wrap(a.yaw - this.yaw)) > 1e-3 && this.rules?.turnBlocked(this);
+        if (why) return (this.state = why), false;
+        return this._turnToward(a.yaw, dt);
+      }
       case 'move': return this._move(a, dt);
       case 'lift': return this._lift(a, dt);
       case 'call': a.fn(this); return true;
       case 'wait': a.t -= dt; return a.t <= 0;
+      case 'until': return a.test(this);
       default: return true;
     }
   }
@@ -139,6 +146,14 @@ export class Forklift {
     const t = a.points[a.i];
     const dx = t.x - pos.x, dz = t.z - pos.z;
     const dist = Math.hypot(dx, dz);
+    // people: no aisle with a person in it, stop for anyone in the way
+    const why = this.rules?.driveBlocked(this, a, t);
+    if (why) {
+      this.state = why;
+      this.speed = 0;
+      return false;
+    }
+    if (a.status && this.state !== a.status) this.state = a.status;
     if (!this._turnToward(Math.atan2(dx, dz), dt)) {
       this.speed = 0;
       return false;

@@ -328,7 +328,8 @@ export class DepalletizingLine {
     if (cartons.length && this.pal) {
       for (const c of cartons) c.userData.origin = origin?.label ?? null;
       this.pal.expect(origin?.label ?? '', cartons.length);
-      if (origin) origin.awaitReturn = slot.sku; // keep the location free for the return
+      // a floor location is kept free: the pallet jack brings the finished pallet back there
+      if (origin?.level === 1) origin.awaitReturn = slot.sku;
     }
     if (!quiet) this.log(`${slot.label}: pallet ${slot.sku} in position for robot ${slot.cell.name}`);
   }

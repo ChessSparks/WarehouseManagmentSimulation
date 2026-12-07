@@ -8,6 +8,7 @@ import { Forklift } from './forklift.js';
 import { Dispatcher } from './dispatcher.js';
 import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
+import { FloorRules, PalletJackOperator, Picker } from './floorworkers.js';
 
 const MIN_LOADING_MS = 3000; // the loading screen shows at least this long
 const loadStart = performance.now();
@@ -101,6 +102,14 @@ async function main() {
   const dispatcher = new Dispatcher({ forklift, layout, scene, line, onLog: ui.log });
   ui.attach(dispatcher);
 
+  // people on foot in the rack warehouse: pallet jack operator and picker (DeskRack cart)
+  const rules = new FloorRules(layout, forklift, dispatcher);
+  const workers = [];
+  if (line?.pal) workers.push(new PalletJackOperator({ rules, parent: scene, line, layout, log }));
+  if (deskRack) workers.push(new Picker({ rules, parent: scene, layout, model: deskRack, log }));
+  ui.attachWorkers?.(workers);
+  window.__sim = { line, dispatcher, forklift, layout }; window.__sim2 = { rules, workers, camera, controls }; // TEMP-DEBUG
+
   camera.position.set(bounds.xMin - 6, 26, center.z + 30);
   controls.target.copy(center);
   ui.saveOverview();
@@ -128,6 +137,8 @@ async function main() {
       dispatcher.update();
       forklift.update(dt / steps);
       line?.update(dt / steps);
+      rules.update();
+      for (const w of workers) w.update(dt / steps);
     }
     ui.update(real);
     controls.update();

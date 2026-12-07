@@ -78,6 +78,8 @@ export class Dispatcher {
     this._emptyPallets();
     if (this.active || this.f.busy) return;
     if (!this.tasks.length && this.auto) this._autoTask();
+    // nothing to do: back to the charger, out of the aisles and the people's way
+    if (!this.tasks.length && this.rules && this.f.node !== this.L.home.node) this.add({ type: 'home' });
     const t = this.tasks.shift();
     if (t) this._start(t);
   }
@@ -132,6 +134,10 @@ export class Dispatcher {
       actions.push({ type: 'turn', yaw: this.L.home.yaw, status: 'Docking at charger' });
     }
 
+    if (this.rules && (task.from?.kind === 'palletizer' || task.to?.kind === 'palletizer')) {
+      // the palletizing positions: not while the pallet jack operator is there
+      actions.unshift({ type: 'until', test: () => this.rules.takeZone(f), status: 'Waiting: pallet jack at the palletizing positions' });
+    }
     actions.push({ type: 'call', fn: () => this._finish(task) });
     this._showRoute(routes);
     this.onLog(`Started #${task.id}: ${task.text}`);
@@ -249,12 +255,14 @@ export class Dispatcher {
       if (s.boxesLeft > 0 || !this.emptiesTarget()) continue;
       if (!this.add({ type: 'move', from: s, to: e })) this.tasks.unshift(this.tasks.pop()); // do it next
     }
-    // palletizing: a finished pallet goes back to the rack location its cartons came from (or
-    // into storage when that is unknown), and the next empty pallet comes from the stack
+    // palletizing: the next empty pallet comes from the stack. A finished pallet is taken to a
+    // floor location by the pallet jack operator (see PalletJackOperator), or without one by the
+    // forklift, back to the rack location its cartons came from
     const pal = this.line?.pal;
     for (const P of pal ? this.L.palSlots ?? [] : []) {
       if (P.reserved) continue;
       if (pal.isDone(P)) {
+        if (this.rules?.people.some((w) => w.moved !== undefined)) continue;
         const home = P.group ? this.L.slotByLabel.get(P.group) : null;
         let to = home && !home.pallet && !home.reserved ? home : null;
         if (!to && home && !home.reserved) home.awaitReturn = null; // taken meanwhile: store elsewhere

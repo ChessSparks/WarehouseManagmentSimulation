@@ -395,10 +395,14 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9) || // bottom lane
       (Math.abs(p.x - x5) < 0.9 && p.z > p5.z - 1 && p.z < bz + 1); // up to IN-05
 
-    // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle;
-    // every carton is commissioned on all three, in turn
+    // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle.
+    // They stand 1.2 m further toward the outer wall than on the plan, so that a trolley can be
+    // pushed along the walkway past an operator working at a desk rack (both operators work at
+    // the same time, each at a free desk rack).
+    const DESK_SHIFT = 1.2;
     [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
       const pos = P(px, py);
+      pos.x -= DESK_SHIFT;
       paintSpot(pos, `DESK-${i + 1}`, pos.clone().setX(pos.x + spotW / 2 + 0.25), Math.PI / 2, 0x8fb7ff, '#8fb7ff', spotW / 2, spotD / 2);
       if (!models.deskRack) return;
       const d = models.deskRack.clone();
@@ -411,11 +415,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     // trolley; the operator's desk rack (bubble-wrap commissioning) is to the left, and one long
     // conveyor close to the wall behind the operators' backs takes the commissioned cartons away.
     const deskZ = [163, 301, 439].map((py) => P(126, py).z);
-    const deskFaceX = P(168, 0).x;
+    const deskFaceX = P(168, 0).x - DESK_SHIFT;
     // a trolley brought to a desk rack is parked right beside it, alongside the rack's side (on
     // the +Z side, 3-4 cm off it), sticking out in front of it next to the operator at the rack.
     // Footprint of the DeskRack model, as turned: 1.16 m deep (X), 1.18 m wide (Z).
-    const deskFront = P(126, 0).x + 0.58;
+    const deskFront = P(126, 0).x - DESK_SHIFT + 0.58;
     const parkZ = 0.59 + 0.035 + 0.275; // desk centre → trolley centre
     const parkPivotX = deskFront + 0.02 + 0.55; // trolley centre 2 cm in front of the rack front
     const SEG_L = 2;
@@ -737,6 +741,11 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     home: { node: home, yaw: Math.PI },
     putPallet,
     bounds: { xMin, xMax, zMin, zMax },
+    // rack-area geometry for the people on foot (pallet jack operator, picker)
+    geo: {
+      xDock, xFront, xBack, palletX, rowOffset, aisleWidth: AW,
+      aisles: cfg.aisles.map((A, k) => ({ A, z: aisleZ(k) })),
+    },
     center: new THREE.Vector3((xMax + xMin) / 2, 0, (zMax + zMin) / 2),
   };
 }
