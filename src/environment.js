@@ -729,10 +729,11 @@ export function buildEnvironment(scene, layout, renderer) {
     onWall(rooms[1], 'x1').add(num);
     box(0.08, 4.4, 3.0, shutterMat, xMax - 0.04, 6.0, z, onWall(rooms[1], 'x1')).scale.y = 0.25;
   });
+  const isOpen = (r, side, a) => r.open?.[side] && a > r.open[side][0] - 0.5 && a < r.open[side][1] + 0.5;
   for (const r of rooms) {
     for (let x = r.x0 + 4; x < r.x1 - 2; x += 12) {
-      extinguisher(x, r.z0 + 0.02, 0, 1, onWall(r, 'z0'));
-      extinguisher(x, r.z1 - 0.02, 0, -1, onWall(r, 'z1'));
+      if (!isOpen(r, 'minZ', x)) extinguisher(x, r.z0 + 0.02, 0, 1, onWall(r, 'z0'));
+      if (!isOpen(r, 'maxZ', x)) extinguisher(x, r.z1 - 0.02, 0, -1, onWall(r, 'z1'));
     }
   }
   // the rack hall's side wall (+Z) by the shipping area: a personnel door with an exit sign over it
@@ -747,7 +748,7 @@ export function buildEnvironment(scene, layout, renderer) {
   const ex = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4), exitMat);
   ex.position.set(0, 2.65, 0.03);
   door.add(ex);
-  onWall(rack, 'z1').add(door);
+  if (!isOpen(rack, 'maxZ', door.position.x)) onWall(rack, 'z1').add(door);
 
   return {
     loadBay, // the truck being loaded behind the warehouse (yardloading.js)

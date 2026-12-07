@@ -481,8 +481,15 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   }
   addFloor(wallX, xMax, zMin, zMax);
   if (pc) addFloor(pX0, wallX, zTop, zBot);
-  // the automated high-bay warehouse (AS/RS) beside the rack hall, sharing its -Z wall (asrs.js)
-  const asrs = cfg.asrs === false ? null : asrsGeometry({ x0: wallX, x1: xMax, z0: zMin - (cfg.asrs?.width ?? 19), z1: zMin, rackX0: -W / 2, rackX1: (n - 1) * W + W / 2, ...(cfg.asrs ?? {}) });
+  // the automated high-bay warehouse (AS/RS) beside the rack hall and the production hall, on their
+  // +Z side (asrs.side '-Z' puts it on the -Z side), sharing that wall, as long as the two halls
+  // together (asrs.js); a little narrower than the rack hall unless its width is set
+  const asrsW = cfg.asrs?.width ?? zMax - zMin - 5;
+  const asrsMinZ = cfg.asrs?.side === '-Z';
+  const asrs = cfg.asrs === false ? null : asrsGeometry({
+    x0: pc ? pX0 : wallX, x1: xMax, xProd: wallX, z0: asrsMinZ ? zMin - asrsW : zMax, z1: asrsMinZ ? zMin : zMax + asrsW,
+    rackX0: -W / 2, rackX1: (n - 1) * W + W / 2, ...(cfg.asrs ?? {}), shared: asrsMinZ ? 'maxZ' : 'minZ',
+  });
   if (asrs) addFloor(asrs.x0, asrs.x1, asrs.z0, asrs.z1);
 
   // Walls face inward only, so the camera can look in from outside. The wall shared by the two
@@ -525,11 +532,12 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   /**
    * A hall; shared: its sides shared with another hall (drawn only from inside, with the door
    * openings into the production hall in its X walls). extraHoles: more openings per side, in
-   * world coordinates along the wall ({ at, w, h, y0 }).
+   * world coordinates along the wall ({ at, w, h, y0 }). open: per side, a stretch [a0, a1] (world
+   * coordinates along it) with no wall at all, where the hall is open to the next one.
    */
-  function room(x0, x1, z0, z1, shared = [], extraHoles = {}) {
+  function room(x0, x1, z0, z1, shared = [], extraHoles = {}, open = {}) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
-    const box = { x0, x1, z0, z1, gaps: {} };
+    const box = { x0, x1, z0, z1, gaps: {}, open };
     rooms.push(box);
     // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
     const local = { minX: (a) => zc - a, maxX: (a) => a - zc, minZ: (a) => a - xc, maxZ: (a) => xc - a };
@@ -550,6 +558,22 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       [wallMesh(x1 - x0, hole('maxZ')), [xc, z1], Math.PI, 'maxZ'],
     ];
     for (const [m, [x, z], ry, side] of walls) {
+      const cut = open[side];
+      if (cut) {
+        // the wall only beside the open stretch (no openings in what is left of it)
+        const alongX = side === 'minZ' || side === 'maxZ';
+        const [lo, hi] = alongX ? [x0, x1] : [z0, z1];
+        box.gaps[side] = [...(box.gaps[side] ?? []), [cut[0] - 0.01, cut[1] + 0.01]];
+        for (const [a, b] of [[lo, Math.min(hi, cut[0])], [Math.max(lo, cut[1]), hi]]) {
+          if (b - a < 0.01) continue;
+          const piece = wallMesh(b - a, []);
+          piece.position.set(alongX ? (a + b) / 2 : x, 0, alongX ? z : (a + b) / 2);
+          piece.rotation.y = ry;
+          root.add(piece);
+          if (shared.includes(side)) sharedWalls.push({ mesh: piece, box });
+        }
+        continue;
+      }
       m.position.set(x, 0, z);
       m.rotation.y = ry;
       root.add(m);
@@ -564,12 +588,16 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // dock doors in the back wall (+X), one per truck bay
   const dockZ = [];
   for (let z = zMin + 3; z < zMax - 2; z += 4.2) dockZ.push(z);
-  room(wallX, xMax, zMin, zMax, [...(pc ? ['minX'] : []), ...(asrs ? ['minZ'] : [])], {
+  // the rack hall and the AS/RS are one open space: no wall between them
+  const rackSide = asrs ? (asrs.u > 0 ? 'minZ' : 'maxZ') : null;
+  const asrsSide = asrs ? (asrs.u > 0 ? 'maxZ' : 'minZ') : null;
+  room(wallX, xMax, zMin, zMax, [...(pc ? ['minX'] : []), ...(asrs ? [rackSide] : [])], {
     maxX: dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })),
-  });
-  // the AS/RS: dock doors in its back wall (+X), where it is filled from trucks
-  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, ['maxZ'], { maxX: asrs.dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })) });
-  if (pc) room(pX0, wallX, zTop, zBot, annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']);
+  }, asrs ? { [rackSide]: [wallX, xMax] } : {});
+  // the AS/RS: dock doors in its back wall (+X), where it is filled from trucks; its wall only along
+  // the production hall
+  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, [asrsSide], { maxX: asrs.dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })) }, { [asrsSide]: [wallX, xMax] });
+  if (pc) room(pX0, wallX, zTop, zBot, [...(annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']), ...(asrs ? [asrs.u > 0 ? 'minZ' : 'maxZ'] : [])]);
   const storeSlots = [];
   if (annexDoor >= 0) {
     room(aX0, wallX, zMin, zTop, ['maxX', 'maxZ']);
@@ -854,12 +882,12 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     shell: { wallX, roomH, rooms, dockZ, asrs, shipX: xBack + 3, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
     home: { node: home, yaw: Math.PI },
     putPallet,
-    bounds: { xMin, xMax, zMin: asrs ? asrs.z0 : zMin, zMax },
+    bounds: { xMin, xMax, zMin: asrs ? Math.min(asrs.z0, zMin) : zMin, zMax: asrs ? Math.max(asrs.z1, zMax) : zMax },
     // rack-area geometry for the people on foot (pallet jack operator, picker)
     geo: {
       xDock, xFront, xBack, palletX, rowOffset, aisleWidth: AW,
       aisles: cfg.aisles.map((A, k) => ({ A, z: aisleZ(k) })),
     },
-    center: new THREE.Vector3((xMax + xMin) / 2, 0, (zMax + (asrs ? asrs.z0 : zMin)) / 2),
+    center: new THREE.Vector3((xMax + xMin) / 2, 0, (Math.max(zMax, asrs?.z1 ?? zMax) + Math.min(zMin, asrs?.z0 ?? zMin)) / 2),
   };
 }

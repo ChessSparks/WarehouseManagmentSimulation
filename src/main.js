@@ -95,7 +95,7 @@ async function main() {
   const asrs = layout.asrs
     ? new AutomatedWarehouse({
         scene, geo: layout.asrs, renderer,
-        models: { pallet, deskRack, trolley },
+        models: { pallet, deskRack, cartRack, trolley, forklift: forkliftModel, conveyor },
         docks: env.asrsDocks,
       })
     : null;
@@ -166,10 +166,10 @@ async function main() {
       // 0: over the whole AS/RS, 1: the conveyors, the desk racks and the pallet places, 2: down a
       // crane aisle, 3: the truck unloaded at the back
       const views = [
-        [new THREE.Vector3(g.x0 - 6, 16, g.z0 - 8), new THREE.Vector3((g.x0 + g.x1) / 2, 2, (g.z0 + g.z1) / 2)],
-        [new THREE.Vector3(g.pdX - 0.5, 8, g.z1 - 0.8), new THREE.Vector3(g.xA - 0.5, 0.6, (g.z0 + g.z1) / 2 - 1)],
+        [new THREE.Vector3(g.x0 - 6, 16, g.zOut - 8 * g.u), new THREE.Vector3((g.x0 + g.x1) / 2, 2, (g.z0 + g.z1) / 2)],
+        [new THREE.Vector3(g.xA + 9, 8, g.zOut - 0.8 * g.f), new THREE.Vector3(g.xA - 0.5, 0.6, (g.z0 + g.z1) / 2 - g.f)],
         [new THREE.Vector3(g.pdX + 0.8, 4.5, g.aisleZ[1] + 0.6), new THREE.Vector3(g.xR1 - 6, 3, g.aisleZ[1])],
-        [new THREE.Vector3(g.xI - 1.0, 9, g.z0 + 0.8), new THREE.Vector3(g.x1 - 2, 0.6, g.dockZ[0])],
+        [new THREE.Vector3(g.xI - 1.0, 9, g.zOut + 0.8 * g.u), new THREE.Vector3(g.x1 - 2, 0.6, g.dockZ[0])],
       ];
       const [pos, target] = views[v++ % views.length];
       ui.flyTo(pos, target);
