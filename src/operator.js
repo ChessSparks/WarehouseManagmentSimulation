@@ -538,8 +538,8 @@ export class Operator {
   }
 
   /**
-   * Commissioning trip with the loaded trolley: to the first desk rack (SmartRack) nobody is
-   * using, DESK-1 first. The operator pushes the trolley along the left walkway, parks it right
+   * Commissioning trip with the loaded trolley: to a desk rack (DeskRack) nobody is using, the
+   * one idle longest (DESK-1 first, then in turn, so all four are used). The operator pushes the trolley along the left walkway, parks it right
    * beside the rack and commissions every carton there (taken from the trolley, wrapped and put
    * back), then pulls the trolley to the conveyor behind the operators, puts the cartons on the
    * belt and pushes the empty trolley home. Both operators work at the same time, each at their
@@ -552,15 +552,19 @@ export class Operator {
    */
   _planCommission() {
     const use = (this.prod.deskUse ??= new Map()); // desk label → operator working there
+    const last = (this.prod.deskLast ??= new Map()); // desk label → when it was last taken
     this.queue.push({
       type: 'until',
       test: () => {
         let blocker = null;
-        for (const d of this.place.desks) {
+        // the free desk rack that has been idle longest (so all of them are used), DESK-1 first
+        const order = [...this.place.desks].sort((a, b) => (last.get(a.label) ?? -1) - (last.get(b.label) ?? -1));
+        for (const d of order) {
           if (use.get(d.label)) continue;
           const leg = this._deskLegs(d);
           if (this.traffic.acquire(this, leg.to)) {
             use.set(d.label, this);
+            last.set(d.label, (this.prod.deskTick = (this.prod.deskTick ?? 0) + 1));
             this.queue.push(...this._deskSteps(d, leg));
             return true;
           }

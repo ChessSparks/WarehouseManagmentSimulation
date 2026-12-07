@@ -692,6 +692,71 @@ export class PalletJackOperator extends FloorWorker {
  * back cross aisle into the aisle, stops at a few floor pallets, takes goods off each pallet
  * onto the cart, turns round at the last one and goes on to the next aisle.
  */
+const ITEM = [0.26, 0.18, 0.2]; // a picked item (w along the cart's X, h, d along its Z)
+
+/**
+ * The DeskRack's mesh as a collider for the picked items: rays cast straight down through the
+ * model find the up-facing shelf surfaces inside it (above the base, below the frame's top, with
+ * room above for an item). An item place is where the item's whole footprint rests on one shelf,
+ * and places on a shelf do not overlap. Returns the places in the object's own frame
+ * ({ pos, rx, rz }: the item's centre and its tilt with the sloped tray), the top shelf first.
+ */
+function shelfPlaces(object, [w, h, d] = ITEM) {
+  const g = object.clone();
+  g.position.set(0, 0, 0);
+  g.rotation.set(0, 0, 0);
+  g.updateMatrixWorld(true);
+  const bb = new THREE.Box3().setFromObject(g);
+  const rc = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+  const n = new THREE.Vector3();
+  const STEP = 0.04;
+  const cache = new Map();
+  /** Shelf surface heights under grid point (i, j). */
+  const surfaces = (i, j) => {
+    const k = `${i},${j}`;
+    if (cache.has(k)) return cache.get(k);
+    rc.set(new THREE.Vector3(i * STEP, bb.max.y + 1, j * STEP), down);
+    const out = [];
+    let above = Infinity; // the nearest thing above along the ray
+    for (const hit of rc.intersectObject(g, true)) {
+      const y = hit.point.y;
+      n.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+      if (n.y > 0.85 && y > bb.min.y + 0.2 && y < bb.max.y - 0.3 && above - y > h + 0.04) out.push(y);
+      above = y;
+    }
+    cache.set(k, out);
+    return out;
+  };
+  // corners of the footprint, in grid steps (slightly inside the item)
+  const ci = Math.floor(w / 2 / STEP), cj = Math.floor(d / 2 / STEP);
+  const places = [];
+  const i0 = Math.ceil(bb.min.x / STEP) + ci, i1 = Math.floor(bb.max.x / STEP) - ci;
+  const j0 = Math.ceil(bb.min.z / STEP) + cj, j1 = Math.floor(bb.max.z / STEP) - cj;
+  for (let i = i0; i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
+      for (const y0 of surfaces(i, j)) {
+        const ys = [];
+        for (const [di, dj] of [[-ci, -cj], [ci, -cj], [-ci, cj], [ci, cj]]) {
+          const y = surfaces(i + di, j + dj).find((v) => Math.abs(v - y0) < 0.08);
+          if (y === undefined) break;
+          ys.push(y);
+        }
+        if (ys.length < 4) continue;
+        const x = i * STEP, z = j * STEP;
+        // no overlap with a place already on this shelf
+        if (places.some((p) => Math.abs(p.pos.y - y0) < 0.15 && Math.abs(p.pos.x - x) < w + 0.02 && Math.abs(p.pos.z - z) < d + 0.02)) continue;
+        const sz = (ys[2] + ys[3] - ys[0] - ys[1]) / 2 / (2 * cj * STEP);
+        const sx = (ys[1] + ys[3] - ys[0] - ys[2]) / 2 / (2 * ci * STEP);
+        const mid = (ys[0] + ys[1] + ys[2] + ys[3]) / 4;
+        const lim = (v) => Math.max(-0.3, Math.min(0.3, v)); // a tray's lip is not its slope
+        places.push({ pos: new THREE.Vector3(x, mid + h / 2 + 0.004, z), rx: lim(-Math.atan(sz)), rz: lim(Math.atan(sx)), y0 });
+      }
+    }
+  }
+  return places.sort((a, b) => b.y0 - a.y0);
+}
+
 export class Picker extends FloorWorker {
   constructor({ rules, parent, layout, model, log }) {
     const g = layout.geo;
@@ -720,6 +785,7 @@ export class Picker extends FloorWorker {
     this.order = [0, 1, 2, 3, 2, 1].filter((k) => k < g.aisles.length);
     this.k = 0;
     this.items = [];
+    this.places = shelfPlaces(cart); // where the picked items go on the DeskRack's shelves
     this.picked = 0;
     this.state = 'Starting the picking round';
   }
@@ -780,7 +846,7 @@ export class Picker extends FloorWorker {
   _takeItem() {
     const colors = [0xc9a26b, 0xd6c3a0, 0x9fb7d6, 0xe8e2d4];
     const box = new THREE.Mesh(
-      new THREE.BoxGeometry(0.26, 0.18, 0.2),
+      new THREE.BoxGeometry(...ITEM),
       new THREE.MeshStandardMaterial({ color: colors[Math.floor(Math.random() * colors.length)], roughness: 0.85 }),
     );
     box.castShadow = true;
@@ -792,15 +858,18 @@ export class Picker extends FloorWorker {
     const box = this.carry;
     this.carry = null;
     if (!box) return;
-    if (this.items.length >= 8) {
+    if (this.items.length >= Math.max(1, this.places.length)) {
       for (const b of this.items) b.removeFromParent();
       this.log(`Picker: DeskRack full (${this.items.length} items), emptied`);
       this.items = [];
     }
-    const n = this.items.length;
+    // on the next free place on a shelf inside the DeskRack (see shelfPlaces)
+    const p = this.places[this.items.length];
     this.veh.attach(box);
-    box.position.set(((n % 4) - 1.5) * 0.24, this.top + 0.09 + Math.floor(n / 4) * 0.18, 0.05);
-    box.rotation.set(0, 0, 0);
+    if (p) {
+      box.position.copy(p.pos);
+      box.rotation.set(p.rx, 0, p.rz);
+    } else box.position.set(0, this.top + ITEM[1] / 2, 0);
     this.items.push(box);
     this.picked++;
     this.lastPick = s.label;

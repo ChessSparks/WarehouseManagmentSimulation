@@ -9,7 +9,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   let selected = null;
   let moveSource = null;
   let follow = false;
-  let chase = false; // third-person camera behind the forklift
+  let chase = null; // third-person view: the camera behind this (the forklift or a person)
   let simTime = 0;
   let uiTimer = 0;
   const lastFollowPos = new THREE.Vector3();
@@ -66,12 +66,13 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   const el = renderer.domElement;
   el.addEventListener('pointermove', (e) => {
     hovered = pick(e);
-    const w = !hovered && pickWorker(e);
+    const w = jf.mode ? null : pickActor(e, hovered);
     if (w) {
+      hovered = null;
       tooltip.hidden = false;
       tooltip.style.left = `${e.clientX + 14}px`;
       tooltip.style.top = `${e.clientY + 14}px`;
-      tooltip.innerHTML = `<b>${esc(w.name)}</b> &nbsp;click to give an order`;
+      tooltip.innerHTML = `<b>${esc(actorName(w))}</b> &nbsp;click for actions`;
       el.style.cursor = 'pointer';
       return;
     }
@@ -96,11 +97,12 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       if (slot) jfChoose(slot);
       return;
     }
-    const w = pickWorker(e, slot);
-    if (w?.order) {
-      jfOpen(w);
+    const w = pickActor(e, slot);
+    if (w) {
+      openMenu(w, e);
       return;
     }
+    closeMenu();
     if (moveSource) {
       if (slot) {
         const err = dispatcher.add({ type: 'move', from: moveSource, to: slot });
@@ -115,26 +117,72 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (jf.mode) return jfMode(null);
+      if (!menu.hidden) return closeMenu();
+      if (chase) return setChase(null);
       setMoveSource(null);
       select(null);
     }
   });
 
-  /** A person on foot under the pointer (nearer than the location hit, if any). */
-  function pickWorker(e, slot = null) {
-    if (!workers.length) return null;
+  /** Clickable: the forklift, the people on foot in the rack warehouse, the production operators. */
+  const actors = () => [forklift, ...workers, ...(line?.operators ?? [])];
+  const actorRoots = (w) => (w === forklift ? [forklift.root] : [w.root, w.veh].filter(Boolean));
+  const isJack = (w) => typeof w?.fromError === 'function' && Array.isArray(w.orders);
+  const actorName = (w) => (w === forklift ? 'Forklift FL-01' : w.name);
+  /** The forklift or a person under the pointer (nearer than the location hit, if any). */
+  function pickActor(e, slot = null) {
     ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObjects(workers.flatMap((w) => [w.root, w.veh]), true);
+    const list = actors();
+    const roots = list.flatMap(actorRoots);
+    const hits = raycaster.intersectObjects(roots, true);
     if (!hits.length) return null;
     if (slot) {
       const sh = raycaster.intersectObject(slot.hit, false)[0];
       if (sh && sh.distance < hits[0].distance) return null;
     }
     let o = hits[0].object;
-    while (o && !workers.some((w) => w.root === o || w.veh === o)) o = o.parent;
-    return workers.find((w) => w.root === o || w.veh === o) ?? null;
+    while (o && !roots.includes(o)) o = o.parent;
+    return list.find((w) => actorRoots(w).includes(o)) ?? null;
   }
+
+  // ---------------------------------------------------------------- actions for the forklift / a person
+  // Click one: a small menu with "Third-person view" (the camera follows behind it), and for the
+  // pallet jack operator also "Pallet jack order".
+  const menu = document.createElement('div');
+  menu.id = 'actor-menu';
+  menu.hidden = true;
+  document.body.appendChild(menu);
+  let menuFor = null;
+  function openMenu(w, e) {
+    menuFor = w;
+    menu.innerHTML = `<div class="am-title">${esc(actorName(w))}</div>
+      <div class="am-state muted">${esc(typeof w.state === 'string' ? w.state : '')}</div>
+      <button data-a="tpv">${chase === w ? 'Leave third-person view' : 'Third-person view'}</button>
+      ${isJack(w) ? '<button data-a="order">Pallet jack order</button>' : ''}`;
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.min(e.clientX + 12, innerWidth - r.width - 8)}px`;
+    menu.style.top = `${Math.min(e.clientY + 12, innerHeight - r.height - 8)}px`;
+  }
+  function closeMenu() {
+    menu.hidden = true;
+    menuFor = null;
+  }
+  menu.addEventListener('click', (e) => {
+    const a = e.target.closest('button')?.dataset.a;
+    const w = menuFor;
+    if (!a || !w) return;
+    closeMenu();
+    if (a === 'tpv') setChase(chase === w ? null : w);
+    if (a === 'order') jfOpen(w);
+  });
+  // the bar at the top while in third-person view
+  const tpvBar = document.createElement('div');
+  tpvBar.id = 'tpv-bar';
+  tpvBar.hidden = true;
+  document.body.appendChild(tpvBar);
+  tpvBar.addEventListener('click', (e) => e.target.closest('button') && setChase(null));
 
   // ---------------------------------------------------------------- pallet jack order form
   // Click the pallet jack operator: a form with the location to take the pallet from (source)
@@ -254,6 +302,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
         : `<span class="badge empty">EMPTY RACK ${s.rack.id}</span>`;
     }
     if (s.kind === 'empties') return `<span class="badge empty">${s.stack.length}/${s.capacity} empty pallets</span>`;
+    if (s.kind === 'estore') return s.stack.length ? `<span class="badge full">STACK · ${s.stack.length} empty pallets</span>` : '<span class="badge empty">FREE</span>';
     if (s.pallet && s.sku === 'EMPTY') return '<span class="badge empty">EMPTY PALLET</span>';
     if (s.pallet && s.kind === 'station') return `<span class="badge full">${esc(s.sku)} · ${s.boxesLeft} cartons</span>`;
     if (s.pallet && s.kind === 'palletizer') {
@@ -285,6 +334,8 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
             ? `<span>Area</span><span>Robot pallet position (robot ${s.robot})</span>`
           : s.kind === 'palletizer'
             ? `<span>Area</span><span>Palletizing position (robot ${s.robot} stacks the commissioned cartons of one pallet, which then goes back to its rack location)</span>`
+          : s.kind === 'estore'
+            ? `<span>Area</span><span>Empty pallet storage (behind door 1): the forklift brings the full EMPTY-PAL stack here</span>`
             : `<span>Area</span><span>Empty pallet area (stack)</span>`;
       const busy = s.reserved;
       const btns = [];
@@ -348,7 +399,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     toggle('btn-follow', follow);
     if (follow) {
       fly = null;
-      setChase(false);
+      setChase(null);
       const off = camera.position.clone().sub(controls.target).setLength(14);
       off.y = Math.max(off.y, 7);
       controls.target.copy(forklift.position);
@@ -395,11 +446,14 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     const target = layout.center.clone().add(new THREE.Vector3(-(hud / innerWidth / 2) * visibleW, 0, 0));
     flyTo(target.clone().add(new THREE.Vector3(0, h, 0.01)), target);
   };
-  $('btn-chase').onclick = () => setChase(!chase);
-  function setChase(on) {
-    chase = on;
-    toggle('btn-chase', on);
-    if (on) {
+  $('btn-chase').onclick = () => setChase(chase === forklift ? null : forklift);
+  /** Third-person view behind w (the forklift or a person), or null to leave it. */
+  function setChase(w) {
+    chase = w || null;
+    toggle('btn-chase', chase === forklift);
+    tpvBar.hidden = !chase;
+    if (chase) {
+      tpvBar.innerHTML = `Third-person view: <b>${esc(actorName(chase))}</b> <button>Exit (Esc)</button>`;
       fly = null;
       follow = false;
       toggle('btn-follow', false);
@@ -460,7 +514,7 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
   function setFollowOff() {
     follow = false;
     toggle('btn-follow', false);
-    setChase(false);
+    setChase(null);
   }
   function focusSlot(s, instant = false) {
     const target = s.pos.clone().add(new THREE.Vector3(0, 0.7, 0));
@@ -532,10 +586,13 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
       if (fly.k >= 1) fly = null;
     }
     if (chase) {
-      // behind and above the forklift, looking past it in the direction of the forks
-      const fwd = new THREE.Vector3(Math.sin(forklift.yaw), 0, Math.cos(forklift.yaw));
-      const want = forklift.position.clone().addScaledVector(fwd, -6.5).setY(3.6);
-      const look = forklift.position.clone().addScaledVector(fwd, 3).setY(1.2);
+      // behind and above it, looking past it the way it faces (the forklift: its forks)
+      const fl = chase === forklift;
+      const root = fl ? forklift.root : chase.root;
+      const pos = root.getWorldPosition(new THREE.Vector3());
+      const fwd = root.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+      const want = pos.clone().addScaledVector(fwd, fl ? -6.5 : -3.4).setY(fl ? 3.6 : 2.4);
+      const look = pos.clone().addScaledVector(fwd, fl ? 3 : 2.2).setY(fl ? 1.2 : 1.1);
       const k = 1 - Math.exp(-dt * 3.5);
       camera.position.lerp(want, k);
       controls.target.lerp(look, k);

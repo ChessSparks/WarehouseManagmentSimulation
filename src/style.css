@@ -111,3 +111,21 @@ button:disabled { opacity: 0.4; cursor: default; }
 #jack-form .jf-msg { min-height: 18px; margin: 10px 0 2px; color: #ff8a8a; }
 #jack-form .jf-msg.ok { color: #9fe3b4; }
 #jack-form .jf-orders { margin-top: 10px; }
+
+/* the menu when the forklift or a person is clicked */
+#actor-menu {
+  position: fixed; z-index: 20; min-width: 190px; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px; border-radius: 10px; font-size: 13px;
+  background: rgba(16, 20, 27, 0.94); border: 1px solid rgba(255, 196, 0, 0.5); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+#actor-menu .am-title { font-weight: 700; }
+#actor-menu .am-state { font-size: 12px; margin-bottom: 2px; }
+#actor-menu button { text-align: left; }
+/* the bar at the top in third-person view */
+#tpv-bar {
+  position: fixed; z-index: 20; top: 12px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 10px; align-items: center; padding: 6px 8px 6px 14px; border-radius: 8px; font-size: 13px;
+  background: rgba(16, 20, 27, 0.9); border: 1px solid rgba(255, 196, 0, 0.6);
+}
+#tpv-bar button { padding: 3px 9px; }
+#actor-menu[hidden], #tpv-bar[hidden] { display: none; }

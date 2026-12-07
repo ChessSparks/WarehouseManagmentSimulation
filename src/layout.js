@@ -304,7 +304,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // ------------------------------------------------------------------ production warehouse (next to the front wall)
   // Built from the floor plan proizvodnaHala.jpeg (top view, 640 x 650 px; right = the wall shared
   // with the rack warehouse, door near its bottom end at the CTU handover):
-  //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location
+  //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location (a 4th desk
+  //                 rack, DESK-4, stands in the hall's extension past door 4)
   //   right column: 4 incoming rack locations
   //   middle:       operators OP1 and OP2 (on the plan with a chair and a table; here they work
   //                 standing, with a hand trolley where the table is)
@@ -320,7 +321,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   let belt = null;
   if (pc) {
     // Along the shared wall the hall spans the last three doors (doors 2-4 with four aisles), from
-    // 0.5 m beyond the edge of the first of them to 0.5 m beyond the last; the production door
+    // 0.5 m beyond the edge of the first of them; the plan is scaled to 0.5 m beyond the last, and
+    // the hall itself goes on to the end of the building (with DESK-4 there). The production door
     // (at the CTU handover) is one of them.
     const edge = 3.4 / 2 + 0.5;
     const nA = cfg.aisles.length;
@@ -400,8 +402,14 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     // pushed along the walkway past an operator working at a desk rack (both operators work at
     // the same time, each at a free desk rack).
     const DESK_SHIFT = 1.2;
-    [[126, 163], [126, 301], [126, 439]].forEach(([px, py], i) => {
-      const pos = P(px, py);
+    // DESK-1..3 as on the plan; DESK-4 in the hall's extension past door 4, beyond the AMR's
+    // bottom lane (the operators cross that lane only when the AMR is not working close by)
+    const deskZ = [163, 301, 439].map((py) => P(126, py).z);
+    deskZ.push(bz + 1.0 + 0.59 + 0.7);
+    // the hall reaches to the end of the building, past door 4 (the plan keeps its scale)
+    zBot = Math.max(zBot, zMax, deskZ[3] + 2.4);
+    deskZ.forEach((z, i) => {
+      const pos = P(126, 0).setZ(z);
       pos.x -= DESK_SHIFT;
       paintSpot(pos, `DESK-${i + 1}`, pos.clone().setX(pos.x + spotW / 2 + 0.25), Math.PI / 2, 0x8fb7ff, '#8fb7ff', spotW / 2, spotD / 2);
       if (!models.deskRack) return;
@@ -414,7 +422,6 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     // operator places (OP1, OP2). Where the plan has a table there is now each operator's hand
     // trolley; the operator's desk rack (bubble-wrap commissioning) is to the left, and one long
     // conveyor close to the wall behind the operators' backs takes the commissioned cartons away.
-    const deskZ = [163, 301, 439].map((py) => P(126, py).z);
     const deskFaceX = P(168, 0).x - DESK_SHIFT;
     // a trolley brought to a desk rack is parked right beside it, alongside the rack's side (on
     // the +Z side, 3-4 cm off it), sticking out in front of it next to the operator at the rack.
@@ -493,7 +500,12 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const prodDoors = new Set(
     pc ? cfg.aisles.map((_, k) => k).filter((k) => aisleZ(k) - 1.7 > zTop && aisleZ(k) + 1.7 < zBot) : [],
   );
-  const doorHoles = [...prodDoors].map((k) => ({ z: aisleZ(k), w: 3.4, h: 3.8 }));
+  // empty pallet storage: an annex in front of door 1 (beside the production hall), where the
+  // forklift takes a full stack from EMPTY-PAL; door 1 stays open
+  const annexDoor = st && pc && emptySlot && aisleZ(0) + 1.7 < zTop - 0.5 ? 0 : -1;
+  const aX0 = wallX - 13.5;
+  const openDoors = [...prodDoors, ...(annexDoor >= 0 ? [annexDoor] : [])];
+  const doorHoles = openDoors.map((k) => ({ z: aisleZ(k), w: 3.4, h: 3.8 }));
   function wallMesh(w, holes) {
     const shape = new THREE.Shape();
     shape.moveTo(-w / 2, 0);
@@ -514,13 +526,18 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     m.receiveShadow = true;
     return m;
   }
-  function room(x0, x1, z0, z1, shared) {
+  /** A hall; shared: its sides shared with another hall (drawn only from inside, door openings in X walls). */
+  function room(x0, x1, z0, z1, shared = []) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
     const box = { x0, x1, z0, z1 };
     rooms.push(box);
     // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
     const hole = (side) =>
-      shared === side && pc ? doorHoles.map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h })) : [];
+      shared.includes(side) && pc
+        ? doorHoles
+            .filter((d) => d.z - d.w / 2 > z0 && d.z + d.w / 2 < z1)
+            .map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h }))
+        : [];
     const walls = [
       [wallMesh(z1 - z0, hole('minX')), [x0, zc], Math.PI / 2, 'minX'],
       [wallMesh(z1 - z0, hole('maxX')), [x1, zc], -Math.PI / 2, 'maxX'],
@@ -531,15 +548,54 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       m.position.set(x, 0, z);
       m.rotation.y = ry;
       root.add(m);
-      if (side === shared) sharedWalls.push({ mesh: m, box });
+      if (shared.includes(side)) sharedWalls.push({ mesh: m, box });
     }
     const ceil = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), ceilMat);
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(xc, roomH, zc);
     root.add(ceil);
   }
-  room(wallX, xMax, zMin, zMax, pc ? 'minX' : null);
-  if (pc) room(pX0, wallX, zTop, zBot, 'maxX');
+  room(wallX, xMax, zMin, zMax, pc ? ['minX'] : []);
+  if (pc) room(pX0, wallX, zTop, zBot, annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']);
+  const storeSlots = [];
+  if (annexDoor >= 0) {
+    room(aX0, wallX, zMin, zTop, ['maxX', 'maxZ']);
+    addFloor(aX0, wallX, zMin, zTop);
+    // the forklift's way in: from the front lane at aisle A, beside the depalletizing conveyor,
+    // through door 1 and along the annex, with stack places on both sides (like a rack aisle)
+    const pz = aisleZ(0) - 0.6;
+    let prev = graph.addNode('EP-IN', xDock - 1.6, pz, { name: 'Way to the empty pallet storage' });
+    graph.addEdge(`J-${cfg.aisles[0]}`, prev);
+    for (let i = 0; i < 6; i++) {
+      const x = wallX - 2.0 - i * 1.6;
+      const id = graph.addNode(`EP-${i}`, x, pz, { name: 'Empty pallet storage' });
+      graph.addEdge(prev, id);
+      prev = id;
+      for (const side of [-1, 1]) {
+        const z = pz + side * rowOffset;
+        const label = `EP-${pad(storeSlots.length + 1)}`;
+        const pos = new THREE.Vector3(x, 0, z);
+        const yaw = side > 0 ? 0 : Math.PI;
+        const slot = addSlot(
+          { kind: 'estore', label, node: id, yaw, height: 0, approach: rowOffset - FORK_CENTER, pos, rotY: yaw },
+          [1.3, 1.6, 1.1],
+          pos.clone().setY(0.8),
+          root,
+        );
+        slot.stack = [];
+        slot.capacity = emptySlot.capacity;
+        storeSlots.push(slot);
+        paintSpot(pos, label, new THREE.Vector3(x, 0, z + side * 0.95), 0, 0xffffff, '#e6e9ee', 0.68, 0.58);
+      }
+    }
+    const es = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 1.8),
+      new THREE.MeshBasicMaterial({ map: signTexture('EMPTY PALLETS', 'STORAGE', renderer, { bg: '#3a3f47' }) }),
+    );
+    es.position.set(aX0 + 0.08, 5.2, (zMin + zTop) / 2);
+    es.rotation.y = Math.PI / 2;
+    root.add(es);
+  }
   /** Call every frame: the shared wall is only drawn when the camera is inside its hall. */
   function updateWalls(camera) {
     const c = camera.position;
@@ -553,7 +609,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   const doors = [];
   cfg.aisles.forEach((A, k) => {
     const isProd = prodDoors.has(k);
-    if (!isProd) {
+    const isAnnex = k === annexDoor;
+    if (!isProd && !isAnnex) {
       const doorway = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.8), new THREE.MeshBasicMaterial({ color: 0x0b0d11 }));
       doorway.position.set(wallX + 0.012, 1.9, aisleZ(k));
       doorway.rotation.y = Math.PI / 2;
@@ -585,9 +642,12 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       new THREE.MeshBasicMaterial({
         map: isProd
           ? signTexture('PRODUCTION', k === prodDoor ? `DOOR ${k + 1} · AMR` : `DOOR ${k + 1}`, renderer, { bg: '#0f5132', accent: '#5cff8d' })
-          : signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }),
+          : isAnnex
+            ? signTexture(`DOOR ${k + 1}`, 'EMPTY PALLETS', renderer, { bg: '#3a3f47' })
+            : signTexture(`DOOR ${k + 1}`, 'RECEIVING', renderer, { bg: '#1f2a36' }),
       }),
     );
+    if (isAnnex) doors[k].set(1); // always open for the forklift
     sign.position.set(wallX + 0.12, 4.4, aisleZ(k));
     sign.rotation.y = Math.PI / 2;
     root.add(sign);
@@ -660,6 +720,15 @@ export function buildWarehouse(scene, cfg, models, renderer) {
 
   // ceiling lamps (visual only)
   const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbe8 });
+  if (annexDoor >= 0) {
+    for (let x = aX0 + 3; x < wallX - 1; x += 6) {
+      for (const z of [zMin + 2.5, zTop - 2.5]) {
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.06, 0.25), lampMat);
+        lamp.position.set(x, roomH - 0.4, z);
+        root.add(lamp);
+      }
+    }
+  }
   for (let x = xMin + 4; x < xMax - 2; x += 6) {
     if (Math.abs(x - wallX) < 1) continue;
     const zs = x < wallX ? [zTop + 3, (zTop + zBot) / 2, zBot - 3] : cfg.aisles.map((_, k) => aisleZ(k));
@@ -711,8 +780,23 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     slot.pallet = pallet;
     slot.sku = sku;
   }
+  /** A stack of n empty pallets on slot s (EMPTY-PAL or the empty pallet storage). */
+  function putEmptyStack(s, n) {
+    for (let i = 0; i < n; i++) {
+      const p = models.pallet.clone();
+      p.getObjectByName('Load')?.clear();
+      palletGroup.attach(p);
+      p.position.copy(s.pos).setY(i * 0.144);
+      p.rotation.set(0, s.rotY + (Math.random() - 0.5) * 0.04, 0);
+      s.stack.push(p);
+    }
+  }
   for (const s of slots) {
     if (s.kind === 'prod') continue; // racks are placed by the AMR system
+    if (s.kind === 'estore') {
+      if (Math.random() < 0.4) putEmptyStack(s, s.capacity);
+      continue;
+    }
     if (s.kind === 'palletizer') {
       const p = makePallet();
       const load = p.getObjectByName('Load');
@@ -730,6 +814,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     rackSlots: slots.filter((s) => s.kind === 'rack'),
     stationSlots,
     emptySlot,
+    emptyStore: storeSlots, // empty pallet storage (whole stacks from EMPTY-PAL)
     palSlots,
     palletizer,
     doors,
@@ -742,7 +827,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     },
     updateWalls,
     // the building shell, for the surroundings and the hall details (environment.js)
-    shell: { wallX, roomH, rooms, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !prodDoors.has(k)) },
+    shell: { wallX, roomH, rooms, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !openDoors.includes(k)) },
     home: { node: home, yaw: Math.PI },
     putPallet,
     bounds: { xMin, xMax, zMin, zMax },

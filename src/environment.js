@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
- * Looks only: the surroundings of the building (sky, ground, yard, road, trucks at the receiving
- * doors, parked cars, fence, lights, trees, neighbouring buildings, hills) and the details of the
+ * Looks only: the surroundings of the building (sky, ground, yard, road, empty pallet areas at the
+ * receiving doors, trucks parked behind the building, parked cars, fence, lights, trees, neighbouring buildings, hills) and the details of the
  * halls (wall cladding, a concrete plinth with a hazard stripe, roof steel and skylights, fire
  * extinguishers, an emergency exit). Nothing here takes part in the simulation.
  *
@@ -94,7 +95,7 @@ export function buildEnvironment(scene, layout, renderer) {
   root.add(grass);
 
   // the yard round the building: deep at the receiving side (-X) for the trucks
-  const yard = { x0: xMin - 42, x1: xMax + 14, z0: zMin - 16, z1: zMax + 30 };
+  const yard = { x0: xMin - 42, x1: xMax + 30, z0: zMin - 16, z1: zMax + 30 }; // trucks park behind (+X)
   const asphalt = (rx, rz) =>
     mat(0xffffff, 0.95, 0, {
       map: tex(256, 256, (g, w, h) => {
@@ -240,20 +241,78 @@ export function buildEnvironment(scene, layout, renderer) {
     }
     return g;
   };
-  receivingZ.forEach((z, k) => {
-    const t = truck(k, k % 2 === 0);
-    t.position.set(wallX - 0.35, 0, z);
+  // empty pallet one: deck boards, blocks and bottom boards in one geometry, instanced in stacks
+  const palletGeo = (() => {
+    const parts = [];
+    const add = (w, h, d, x, y, z) => parts.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z));
+    for (let i = 0; i < 5; i++) add(1.2, 0.022, 0.1, 0, 0.133, -0.45 + i * 0.225); // top deck
+    for (const z of [-0.45, 0, 0.45]) {
+      add(1.2, 0.022, 0.1, 0, 0.011, z); // bottom boards
+      for (const x of [-0.55, 0, 0.55]) add(0.14, 0.078, 0.1, x, 0.061, z); // blocks
+    }
+    for (const x of [-0.55, 0, 0.55]) add(0.1, 0.022, 1.0, x, 0.111, 0); // stringer boards
+    return mergeGeometries(parts);
+  })();
+  const PALLET_H = 0.144;
+  const stacks = []; // [x, z, count, yaw]
+  /** The area for empty pallets in front of each receiving door, where trucks used to stand. */
+  const emptyPalletArea = (z) => {
+    const x0 = wallX - 1.2, x1 = wallX - 11;
+    line(x0, z - 2.6, x1, z - 2.6, 0.15, yellowPaint);
+    line(x0, z + 2.6, x1, z + 2.6, 0.15, yellowPaint);
+    line(x1, z - 2.6, x1, z + 2.6, 0.15, yellowPaint);
+    const txt = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.6, 0.75),
+      new THREE.MeshBasicMaterial({
+        transparent: true, depthWrite: false,
+        map: tex(512, 84, (g, w, h) => {
+          g.clearRect(0, 0, w, h);
+          g.fillStyle = '#f2c200';
+          g.font = 'bold 58px Arial';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText('EMPTY PALLETS', w / 2, h / 2 + 3);
+        }),
+      }),
+    );
+    txt.rotation.set(-Math.PI / 2, 0, -Math.PI / 2);
+    txt.position.set(x1 + 0.9, -0.01, z);
+    root.add(txt);
+    for (let i = 0; i < 3; i++)
+      for (const sz of [-1, 1]) if (rnd() < 0.85) stacks.push([x0 - 1.6 - i * 2.4, z + sz * 1.25, 3 + ((rnd() * 11) | 0), (rnd() - 0.5) * 0.06]);
+  };
+  receivingZ.forEach(emptyPalletArea);
+  // a few stacks by the back of the building too
+  for (let i = 0; i < 3; i++) stacks.push([xMax + 4 + i * 1.5, zMin - 6, 4 + ((rnd() * 6) | 0), (rnd() - 0.5) * 0.08]);
+  const count = stacks.reduce((n, st) => n + st[2], 0);
+  const pallets = new THREE.InstancedMesh(palletGeo, mat(0xb08a5a, 0.9), count);
+  {
+    const o = new THREE.Object3D();
+    let n = 0;
+    for (const [x, z, c, yaw] of stacks)
+      for (let j = 0; j < c; j++) {
+        o.position.set(x + (rnd() - 0.5) * 0.04, j * PALLET_H, z + (rnd() - 0.5) * 0.04);
+        o.rotation.y = Math.PI / 2 + yaw + (rnd() - 0.5) * 0.03;
+        o.updateMatrix();
+        pallets.setMatrixAt(n++, o.matrix);
+      }
+    pallets.castShadow = pallets.receiveShadow = true;
+    root.add(pallets);
+  }
+
+  // trucks parked behind the warehouse (+X), backed up to the building, with bay lines
+  const backZ = [];
+  for (let z = zMin + 3; z < zMax - 2; z += 4.2) backZ.push(z);
+  backZ.forEach((z, k) => {
+    line(xMax + 1.5, z - 2.1, xMax + 22, z - 2.1, 0.15, paint);
+    if (k === backZ.length - 1) line(xMax + 1.5, z + 2.1, xMax + 22, z + 2.1, 0.15, paint);
+    if (rnd() < 0.3) return; // a free bay
+    const t = truck(k, rnd() < 0.7);
+    t.rotation.y = Math.PI;
+    t.position.set(xMax + 2.2, 0, z);
     root.add(t);
-    // dock bumpers and a shelter frame round the door on the outside
-    box(0.3, 0.5, 0.2, tyre, wallX - 0.15, 1.1, z - 1.3);
-    box(0.3, 0.5, 0.2, tyre, wallX - 0.15, 1.1, z + 1.3);
-    for (const sz of [-1, 1]) box(0.25, 4.2, 0.35, mat(0x1d1f22, 0.9), wallX - 0.13, 2.1, z + sz * 1.9, root);
-    box(0.25, 0.5, 4.15, mat(0x1d1f22, 0.9), wallX - 0.13, 4.15, z, root);
-    // bay lines
-    line(wallX - 1, z - 2.1, wallX - 18, z - 2.1, 0.15, yellowPaint);
-    line(wallX - 1, z + 2.1, wallX - 18, z + 2.1, 0.15, yellowPaint);
   });
-  // a waiting trailer and a few more bays along the front
+  // a truck on its way in, by the gate
   const parked = truck(3, true);
   parked.rotation.y = Math.PI / 2;
   parked.position.set(yard.x0 + 6, 0, yard.z1 - 5);
@@ -285,10 +344,7 @@ export function buildEnvironment(scene, layout, renderer) {
     }
   }
   line(xMin + 0.6, pz - 3, xMax - 0.6, pz - 3);
-  // a pallet stack and a skip by the building
-  const wood = mat(0xb08a5a, 0.9);
-  for (let i = 0; i < 8; i++) box(1.2, 0.14, 1.0, wood, xMax + 4, 0.07 + i * 0.145, zMin - 6 + (rnd() - 0.5) * 0.05, root);
-  for (let i = 0; i < 5; i++) box(1.2, 0.14, 1.0, wood, xMax + 5.5, 0.07 + i * 0.145, zMin - 6, root);
+  // a skip by the back of the building
   box(3.6, 1.4, 1.9, mat(0x2f6b3a, 0.6, 0.3), xMax + 8.5, 0.7, zMin - 6, root);
 
   // ------------------------------------------------------------------ trees, neighbouring buildings, hills

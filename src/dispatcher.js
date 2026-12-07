@@ -35,21 +35,23 @@ export class Dispatcher {
     if (task.type === 'move') {
       const stackFrom = from?.kind === 'empties';
       if (!(from?.pallet || (stackFrom && from.stack.length)) || from.reserved) return `${from?.label ?? '?'} has no available pallet`;
-      if (stackFrom && to?.kind !== 'palletizer') return `Empty pallets from ${from.label} only go to the palletizing position`;
+      if (task.whole && !(stackFrom && to?.kind === 'estore')) return 'Only the EMPTY-PAL stack goes to the empty pallet storage, as a whole';
+      if (to?.kind === 'estore' && !task.whole) return `${to.label} takes a whole stack from ${this.L.emptySlot?.label ?? 'EMPTY-PAL'}`;
+      if (stackFrom && !task.whole && to?.kind !== 'palletizer') return `Empty pallets from ${from.label} only go to the palletizing position`;
       if (to?.kind === 'palletizer' && !stackFrom && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
       if (from.kind === 'palletizer' && from.placed > 0 && !this.line?.pal?.isDone(from)) return `${from.label} is still being stacked`;
       if (to?.awaitReturn && !(from.kind === 'palletizer' && from.group === to.label)) {
         return `${to.label} is kept free: its commissioned cartons come back there`;
       }
       if (stackFrom) task.sku = 'EMPTY';
-      if (!to || to.pallet || to.reserved) return `${to?.label ?? '?'} is not free`;
+      if (!to || to.pallet || to.reserved || (to.kind === 'estore' && to.stack.length)) return `${to?.label ?? '?'} is not free`;
       if (from === to) return 'Source and destination are the same';
       if (to.kind === 'empties' && from.sku !== 'EMPTY') return `Only empty pallets go to ${to.label}`;
       if (from.sku === 'EMPTY' && to.kind !== 'empties' && to.kind !== 'palletizer' && this.L.emptySlot) return `Empty pallets always go to ${this.L.emptySlot.label}`;
       if (to.kind === 'empties' && to.stack.length >= to.capacity) return `${to.label} is full`;
       if (from.kind === 'station' && from.boxesLeft > 0) return `${from.label} still has ${from.boxesLeft} cartons: the robot empties it first`;
       from.reserved = to.reserved = true;
-      task.text = `Move ${from.label} → ${to.label}`;
+      task.text = task.whole ? `Stack of ${from.stack.length} empty pallets ${from.label} → ${to.label}` : `Move ${from.label} → ${to.label}`;
     } else if (task.type === 'goto') {
       task.text = `Drive to ${to.label}`;
     } else if (task.type === 'home') {
@@ -105,7 +107,7 @@ export class Dispatcher {
     if (task.type === 'move') {
       const { from, to } = task;
       if (to.kind === 'empties') to.height = to.stack.length * PALLET_H; // set down on top of the stack
-      if (from.kind === 'empties') from.height = (from.stack.length - 1) * PALLET_H; // the top one of the stack
+      if (from.kind === 'empties') from.height = task.whole ? 0 : (from.stack.length - 1) * PALLET_H; // the top one, or the whole stack
       travel(from.node, `Driving to ${from.label}`, false);
       actions.push(
         { type: 'turn', yaw: from.yaw, status: `Aligning with ${from.label}` },
@@ -145,6 +147,15 @@ export class Dispatcher {
   }
 
   _attach(slot) {
+    if (slot.kind === 'empties' && this.active?.whole) {
+      // the whole stack on the forks
+      const stack = slot.stack;
+      for (const p of stack) this.f.carriage.attach(p);
+      slot.stack = [];
+      this.f.load = { pallet: stack[0], stack, sku: 'EMPTY' };
+      this.onLog(`Took the stack of ${stack.length} empty pallets from ${slot.label}`);
+      return;
+    }
     if (slot.kind === 'empties') {
       const top = slot.stack.pop();
       this.f.carriage.attach(top);
@@ -163,7 +174,19 @@ export class Dispatcher {
   }
 
   _detach(slot) {
-    const { pallet, sku, origin } = this.f.load;
+    const { pallet, sku, origin, stack } = this.f.load;
+    if (slot.kind === 'estore') {
+      stack.forEach((p, i) => {
+        this.L.palletGroup.attach(p);
+        p.position.copy(slot.pos).setY(i * PALLET_H);
+        p.rotation.set(0, slot.rotY + (Math.random() - 0.5) * 0.04, 0);
+      });
+      slot.stack = stack;
+      slot.storedAt = this.completed;
+      this.f.load = null;
+      this.onLog(`Stack of ${stack.length} empty pallets stored at ${slot.label}`);
+      return;
+    }
     if (slot.kind === 'empties') {
       this.L.palletGroup.attach(pallet);
       pallet.position.copy(slot.pos).setY(slot.height);
@@ -247,9 +270,18 @@ export class Dispatcher {
     const e = this.L.emptySlot;
     if (!e) return;
     if (!e.reserved && e.stack.length >= e.capacity) {
-      for (const p of e.stack) p.removeFromParent();
-      e.stack = [];
-      this.onLog(`${e.label}: stack of empty pallets collected`);
+      const store = this.L.emptyStore ?? [];
+      const free = store.find((s) => !s.reserved && !s.stack.length);
+      if (free) {
+        // the full stack goes to the empty pallet storage, as the forklift's next task
+        if (!this.add({ type: 'move', from: e, to: free, whole: true })) this.tasks.unshift(this.tasks.pop());
+      } else {
+        // storage full (or none): a truck collects the oldest stack
+        const old = store.filter((s) => !s.reserved && s.stack.length).sort((a, b) => (a.storedAt ?? -1) - (b.storedAt ?? -1))[0] ?? e;
+        for (const p of old.stack) p.removeFromParent();
+        old.stack = [];
+        this.onLog(`${old.label}: stack of empty pallets collected by a truck`);
+      }
     }
     for (const s of this.freeSlots('station', true)) {
       if (s.boxesLeft > 0 || !this.emptiesTarget()) continue;
