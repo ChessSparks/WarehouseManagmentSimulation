@@ -9,6 +9,7 @@ import { Dispatcher } from './dispatcher.js';
 import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
 import { buildEnvironment } from './environment.js';
+import { TruckLoading } from './yardloading.js';
 import { FloorRules, PalletJackOperator, Picker } from './floorworkers.js';
 
 const MIN_LOADING_MS = 3000; // the loading screen shows at least this long
@@ -88,6 +89,21 @@ async function main() {
   sun.castShadow = true;
   scene.add(sun, sun.target);
 
+  // behind the warehouse a second forklift loads a truck (looks only)
+  const yard = env.loadBay
+    ? new TruckLoading({
+        parent: scene,
+        bay: env.loadBay,
+        forklift: new Forklift(forkliftModel.clone(), cfg.forklift),
+        makePallet: () => {
+          const p = pallet.clone();
+          const load = p.getObjectByName('Load');
+          if (load) load.scale.y = 0.75 + Math.random() * 0.3;
+          return p;
+        },
+      })
+    : null;
+
   const forklift = new Forklift(forkliftModel, cfg.forklift);
   const homeNode = layout.graph.get(layout.home.node);
   forklift.place(homeNode.pos, layout.home.yaw, layout.home.node);
@@ -140,6 +156,7 @@ async function main() {
       line?.update(dt / steps);
       rules.update();
       for (const w of workers) w.update(dt / steps);
+      yard?.update(dt / steps);
     }
     ui.update(real);
     controls.update();

@@ -304,8 +304,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // ------------------------------------------------------------------ production warehouse (next to the front wall)
   // Built from the floor plan proizvodnaHala.jpeg (top view, 640 x 650 px; right = the wall shared
   // with the rack warehouse, door near its bottom end at the CTU handover):
-  //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location (a 4th desk
-  //                 rack, DESK-4, stands in the hall's extension past door 4)
+  //   left column:  3 desk racks (DeskRack device carts) and 1 incoming rack location (here a 4th
+  //                 desk rack, DESK-4, takes that place)
   //   right column: 4 incoming rack locations
   //   middle:       operators OP1 and OP2 (on the plan with a chair and a table; here they work
   //                 standing, with a hand trolley where the table is)
@@ -343,7 +343,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     amrGraph.addEdge(H, door);
     const incoming = [
       // [plan x, plan y, lane node x] of each incoming rack (Dolazni rack)
-      [370, 166, laneX], [370, 305, laneX], [370, 443, laneX], [370, 581, laneX], [126, 577, 250],
+      [370, 166, laneX], [370, 305, laneX], [370, 443, laneX], [370, 581, laneX],
     ];
     const laneNodes = [];
     incoming.forEach(([px, py, nx], i) => {
@@ -377,37 +377,25 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     laneNodes.sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < laneNodes.length; i++) amrGraph.addEdge(laneNodes[i - 1][1], laneNodes[i][1]);
     amrGraph.addEdge(door, junction);
-    // bottom lane to IN-05: below the last rack on the right (with a rack on top, carried
-    // lengthwise, the AMR clears it), then up the left side to IN-05
-    const last = prodSlots[prodSlots.length - 2];
-    const bz = last.pos.z + 1.05 + 0.475 + 0.13;
-    const p5 = amrGraph.get('P-IN-05').pos;
-    const x5 = p5.x;
-    const b1 = amrGraph.addNode('P-BOTTOM', lx, bz, { name: 'Bottom of the lane' });
-    const b2 = amrGraph.addNode('P-BOTTOM-W', x5, bz, { name: 'Bottom lane at IN-05' });
-    amrGraph.addEdge(laneNodes[laneNodes.length - 1][1], b1);
-    amrGraph.addEdge(b1, b2);
-    amrGraph.addEdge(b2, 'P-IN-05');
+    // (the plan's fifth incoming location, IN-05 in the left column, is a desk rack now: DESK-4)
     // the AMR's corridor: operators only step into it when the AMR is not working close by
+    const last = prodSlots[prodSlots.length - 1];
+    const bz = last.pos.z + 1.05 + 0.475 + 0.13; // just past the last rack on the right
     const z0 = laneNodes[0][0] - 1;
-    parkLimitZ = bz - 1.0 - 1.2; // a parked trolley must stay out of the AMR's bottom lane
+    parkLimitZ = bz - 1.0 - 1.2; // a parked trolley stays clear of the end of the AMR's lane
     inCorridor = (p) =>
       (Math.abs(p.x - lx) < 0.9 && p.z > z0 && p.z < bz + 1) || // main lane
-      (Math.abs(p.z - handZ) < 1.0 && p.x > lx - 0.9 && p.x < wallX) || // to the door
-      (Math.abs(p.z - bz) < 1.0 && p.x > x5 - 0.9 && p.x < lx + 0.9) || // bottom lane
-      (Math.abs(p.x - x5) < 0.9 && p.z > p5.z - 1 && p.z < bz + 1); // up to IN-05
+      (Math.abs(p.z - handZ) < 1.0 && p.x > lx - 0.9 && p.x < wallX); // to the door
 
     // desk racks (DeskRack device carts), turned round by 180° so their shelves face the aisle.
     // They stand 1.2 m further toward the outer wall than on the plan, so that a trolley can be
     // pushed along the walkway past an operator working at a desk rack (both operators work at
     // the same time, each at a free desk rack).
     const DESK_SHIFT = 1.2;
-    // DESK-1..3 as on the plan; DESK-4 in the hall's extension past door 4, beyond the AMR's
-    // bottom lane (the operators cross that lane only when the AMR is not working close by)
-    const deskZ = [163, 301, 439].map((py) => P(126, py).z);
-    deskZ.push(bz + 1.0 + 0.59 + 0.7);
+    // DESK-1..3 as on the plan, DESK-4 in the left column with them, where the plan has IN-05
+    const deskZ = [163, 301, 439, 577].map((py) => P(126, py).z);
     // the hall reaches to the end of the building, past door 4 (the plan keeps its scale)
-    zBot = Math.max(zBot, zMax, deskZ[3] + 2.4);
+    zBot = Math.max(zBot, zMax);
     deskZ.forEach((z, i) => {
       const pos = P(126, 0).setZ(z);
       pos.x -= DESK_SHIFT;
@@ -503,7 +491,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // empty pallet storage: an annex in front of door 1 (beside the production hall), where the
   // forklift takes a full stack from EMPTY-PAL; door 1 stays open
   const annexDoor = st && pc && emptySlot && aisleZ(0) + 1.7 < zTop - 0.5 ? 0 : -1;
-  const aX0 = wallX - 13.5;
+  const aX0 = pX0; // as long as the production hall
   const openDoors = [...prodDoors, ...(annexDoor >= 0 ? [annexDoor] : [])];
   const doorHoles = openDoors.map((k) => ({ z: aisleZ(k), w: 3.4, h: 3.8 }));
   function wallMesh(w, holes) {
@@ -566,7 +554,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
     const pz = aisleZ(0) - 0.6;
     let prev = graph.addNode('EP-IN', xDock - 1.6, pz, { name: 'Way to the empty pallet storage' });
     graph.addEdge(`J-${cfg.aisles[0]}`, prev);
-    for (let i = 0; i < 6; i++) {
+    // stack places 1.6 m apart, leaving room at the far wall for the forklift to turn
+    for (let i = 0; wallX - 2.0 - i * 1.6 > aX0 + 3.5; i++) {
       const x = wallX - 2.0 - i * 1.6;
       const id = graph.addNode(`EP-${i}`, x, pz, { name: 'Empty pallet storage' });
       graph.addEdge(prev, id);

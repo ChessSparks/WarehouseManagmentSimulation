@@ -90,7 +90,12 @@ export function buildEnvironment(scene, layout, renderer) {
     }),
   );
   grass.rotation.x = -Math.PI / 2;
-  grass.position.y = -0.04;
+  grass.position.y = -0.12;
+  // the ground lies just under the yard and the road: pushed back in the depth test, so they
+  // never flicker through each other from far away
+  grass.material.polygonOffset = true;
+  grass.material.polygonOffsetFactor = 4;
+  grass.material.polygonOffsetUnits = 8;
   grass.receiveShadow = true;
   root.add(grass);
 
@@ -98,6 +103,7 @@ export function buildEnvironment(scene, layout, renderer) {
   const yard = { x0: xMin - 42, x1: xMax + 30, z0: zMin - 16, z1: zMax + 30 }; // trucks park behind (+X)
   const asphalt = (rx, rz) =>
     mat(0xffffff, 0.95, 0, {
+      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
       map: tex(256, 256, (g, w, h) => {
         g.fillStyle = '#55585d';
         g.fillRect(0, 0, w, h);
@@ -213,11 +219,23 @@ export function buildEnvironment(scene, layout, renderer) {
     parent.add(h);
   };
   /** Truck along +X (the trailer's rear at x = 0), the tractor at -X. */
-  const truck = (k, withCab) => {
+  /** open: a trailer being loaded, its rear doors swung open and the inside visible. */
+  const truck = (k, withCab, open = false) => {
     const g = new THREE.Group();
     const L = 13.6, W = 2.5, H = 2.9, floor = 1.25;
-    const trailer = box(L, H, W, trailerMats[k % 2], -L / 2, floor + H / 2, 0, g);
-    trailer.castShadow = true;
+    if (open) {
+      const tm = trailerMats[k % 2], inside = mat(0x9a9488, 0.85);
+      box(L, 0.06, W, inside, -L / 2, floor - 0.03, 0, g); // bed
+      for (const sz of [-1, 1]) box(L, H, 0.04, tm, -L / 2, floor + H / 2, sz * (W / 2 - 0.02), g);
+      box(L, 0.04, W, tm, -L / 2, floor + H - 0.02, 0, g); // roof
+      box(0.04, H, W, tm, -L + 0.02, floor + H / 2, 0, g); // front wall
+      box(0.08, 0.12, W, mat(0x3a3d41, 0.6, 0.4), -0.04, floor + H - 0.06, 0, g); // rear frame
+      // rear doors swung round flat against the sides
+      for (const sz of [-1, 1]) box(W / 2, H - 0.1, 0.04, tm, -(W / 4 + 0.02), floor + H / 2, sz * (W / 2 + 0.05), g);
+    } else {
+      const trailer = box(L, H, W, trailerMats[k % 2], -L / 2, floor + H / 2, 0, g);
+      trailer.castShadow = true;
+    }
     // company stripe along the sides
     for (const sz of [-1, 1]) box(L - 1, 0.35, 0.02, mat(cabColors[k % cabColors.length], 0.5), -L / 2, floor + 0.7, sz * (W / 2 + 0.01), g, false);
     box(L, 0.22, W - 0.3, mat(0x2b2d30, 0.7), -L / 2, floor - 0.12, 0, g); // chassis
@@ -300,18 +318,50 @@ export function buildEnvironment(scene, layout, renderer) {
     root.add(pallets);
   }
 
-  // trucks parked behind the warehouse (+X), backed up to the building, with bay lines
+  // trucks parked behind the warehouse (+X), their rear toward the building, with a loading area
+  // in front of them. The middle one is being loaded: pallets with boxes wait in the loading area
+  // and a yard forklift takes them into the open trailer (see yardloading.js)
   const backZ = [];
   for (let z = zMin + 3; z < zMax - 2; z += 4.2) backZ.push(z);
+  const RX = xMax + 10; // the trailers' rear
+  const loadK = Math.floor(backZ.length / 2);
+  let loadBay = null;
   backZ.forEach((z, k) => {
-    line(xMax + 1.5, z - 2.1, xMax + 22, z - 2.1, 0.15, paint);
-    if (k === backZ.length - 1) line(xMax + 1.5, z + 2.1, xMax + 22, z + 2.1, 0.15, paint);
-    if (rnd() < 0.3) return; // a free bay
-    const t = truck(k, rnd() < 0.7);
+    line(RX - 0.5, z - 2.1, xMax + 29, z - 2.1, 0.15, paint);
+    if (k === backZ.length - 1) line(RX - 0.5, z + 2.1, xMax + 29, z + 2.1, 0.15, paint);
+    const loading = k === loadK;
+    if (!loading && rnd() < 0.3) return; // a free bay
+    const t = truck(k, loading || rnd() < 0.7, loading);
     t.rotation.y = Math.PI;
-    t.position.set(xMax + 2.2, 0, z);
+    t.position.set(RX, 0, z);
     root.add(t);
+    if (loading) loadBay = { truck: t, z, rearX: RX, floor: 1.25, stageX: xMax + 2.6, parkX: xMax + 6.5 };
   });
+  if (loadBay) {
+    // the loading area: a yellow box in front of the trailer, marked LOADING
+    const z = loadBay.z, x0 = xMax + 1.6, x1 = xMax + 3.6;
+    line(x0, z - 4.6, x1, z - 4.6, 0.12, yellowPaint);
+    line(x0, z + 4.6, x1, z + 4.6, 0.12, yellowPaint);
+    line(x0, z - 4.6, x0, z + 4.6, 0.12, yellowPaint);
+    line(x1, z - 4.6, x1, z + 4.6, 0.12, yellowPaint);
+    const txt = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.6, 0.5),
+      new THREE.MeshBasicMaterial({
+        transparent: true, depthWrite: false,
+        map: tex(512, 100, (g, w, h) => {
+          g.clearRect(0, 0, w, h);
+          g.fillStyle = '#f2c200';
+          g.font = 'bold 70px Arial';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText('LOADING', w / 2, h / 2 + 4);
+        }),
+      }),
+    );
+    txt.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    txt.position.set(x0 - 0.45, -0.01, z);
+    root.add(txt);
+  }
   // a truck on its way in, by the gate
   const parked = truck(3, true);
   parked.rotation.y = Math.PI / 2;
@@ -642,6 +692,7 @@ export function buildEnvironment(scene, layout, renderer) {
   onWall(rack, 'x1').add(door);
 
   return {
+    loadBay, // the truck being loaded behind the warehouse (yardloading.js)
     /** The roof steel only from inside a hall (below the roof), so the view from above stays clear. */
     update(camera) {
       const c = camera.position;
