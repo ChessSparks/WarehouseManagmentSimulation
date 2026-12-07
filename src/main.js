@@ -8,6 +8,7 @@ import { Forklift } from './forklift.js';
 import { Dispatcher } from './dispatcher.js';
 import { DepalletizingLine } from './station.js';
 import { setupUI } from './ui.js';
+import { buildEnvironment } from './environment.js';
 import { FloorRules, PalletJackOperator, Picker } from './floorworkers.js';
 
 const MIN_LOADING_MS = 3000; // the loading screen shows at least this long
@@ -30,7 +31,7 @@ async function main() {
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.55;
 
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 500);
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.495;
@@ -73,12 +74,13 @@ async function main() {
   // ---------------------------------------------------------------- world
   const layout = buildWarehouse(scene, cfg, { rack, pallet, deskRack }, renderer);
   const { bounds, center } = layout;
+  const env = buildEnvironment(scene, layout, renderer); // surroundings and hall details (looks only)
 
   scene.add(new THREE.HemisphereLight(0xf2f5ff, 0x55504a, 1.1));
   const sun = new THREE.DirectionalLight(0xffffff, 1.8);
   sun.position.set(center.x - 18, 40, center.z - 22);
   sun.target.position.copy(center);
-  const ext = Math.max(bounds.xMax - bounds.xMin, bounds.zMax - bounds.zMin) / 2 + 4;
+  const ext = Math.max(bounds.xMax - bounds.xMin, bounds.zMax - bounds.zMin) / 2 + 22; // the yard round it too
   Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext, near: 1, far: 120 });
   sun.shadow.mapSize.set(4096, 4096);
   sun.shadow.bias = -0.0004;
@@ -142,6 +144,7 @@ async function main() {
     ui.update(real);
     controls.update();
     layout.updateWalls(camera);
+    env.update(camera);
     renderer.render(scene, camera);
   });
 }

@@ -73,11 +73,25 @@ function bubble() {
   return bubbleMat;
 }
 
-/** Simple jointed worker figure, facing +Z: hips > torso/head/arms, hips > thighs > shins. */
+/**
+ * Jointed worker figure (about 1.78 m), facing +Z: hips > torso / neck / head / arms,
+ * hips > thighs > shins. Work clothes: a high-visibility vest with reflective stripes over a
+ * shirt, trousers with reflective bands, gloves, safety boots and a safety helmet.
+ * Joints (used by the animations): shoulders 0.52 above the hips, elbows 0.3 below the
+ * shoulders, hands 0.28 below the elbows; hips 0.03 below, knees 0.44 below the hip joints,
+ * ankles 0.44 below the knees. colors: { vest, shirt, helmet, skin?, hair?, trousers? }
+ */
+const figureMats = new Map();
 export function buildFigure(colors) {
-  const m = (color, rough = 0.7) => new THREE.MeshStandardMaterial({ color, roughness: rough });
-  const skin = m(0xe0b08a), trousers = m(0x283244), vest = m(colors.vest, 0.5), shirt = m(colors.shirt);
-  const stripe = m(0xd9dde2, 0.3), shoe = m(0x16181c), helmet = m(colors.helmet, 0.35), hair = m(0x3b2a1e);
+  const m = (color, rough = 0.7, metal = 0) => {
+    const k = `${color}/${rough}/${metal}`;
+    if (!figureMats.has(k)) figureMats.set(k, new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }));
+    return figureMats.get(k);
+  };
+  const skin = m(colors.skin ?? 0xd9a47e, 0.6), trousers = m(colors.trousers ?? 0x2a3446, 0.85), vest = m(colors.vest, 0.55);
+  const shirt = m(colors.shirt, 0.8), reflect = m(0xe8ecef, 0.25, 0.35), boot = m(0x1a1b1e, 0.6), sole = m(0x101012, 0.9);
+  const helmet = m(colors.helmet, 0.3), hair = m(colors.hair ?? 0x3b2a1e, 0.9), glove = m(0x4a4f57, 0.8);
+  const dark = m(0x1c1c22, 0.4), belt = m(0x18191c, 0.5), buckle = m(0xb8bcc2, 0.3, 0.8);
   const mesh = (geo, mat, x, y, z, parent) => {
     const o = new THREE.Mesh(geo, mat);
     o.position.set(x, y, z);
@@ -85,43 +99,85 @@ export function buildFigure(colors) {
     parent.add(o);
     return o;
   };
+  // a lathe (round) body part from [radius, height] points, flattened front to back
+  const lathe = (pts, mat, y, parent, depth = 0.7) => {
+    const g = new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), 24);
+    const o = mesh(g, mat, 0, y, 0, parent);
+    o.scale.z = depth;
+    return o;
+  };
   const root = new THREE.Group();
   const hips = new THREE.Group();
   root.add(hips);
-  mesh(new THREE.BoxGeometry(0.34, 0.16, 0.2), trousers, 0, 0, 0, hips);
-  mesh(new THREE.CapsuleGeometry(0.17, 0.32, 4, 12), shirt, 0, 0.33, 0, hips).scale.set(1.05, 1, 0.68);
-  mesh(new THREE.CapsuleGeometry(0.175, 0.26, 4, 12), vest, 0, 0.32, 0, hips).scale.set(1.08, 1, 0.72);
-  for (const y of [0.24, 0.36]) mesh(new THREE.BoxGeometry(0.39, 0.03, 0.27), stripe, 0, y, 0, hips);
-  mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.08), skin, 0, 0.62, 0, hips);
-  const head = mesh(new THREE.SphereGeometry(0.105, 20, 14), skin, 0, 0.74, 0.01, hips);
-  head.scale.set(0.92, 1.08, 1);
-  mesh(new THREE.SphereGeometry(0.108, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), hair, 0, 0.76, -0.01, hips);
-  const hat = mesh(new THREE.SphereGeometry(0.125, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), helmet, 0, 0.79, 0, hips);
-  hat.scale.set(1, 0.8, 1.08);
-  mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.012, 20), helmet, 0, 0.79, 0.02, hips);
+
+  // pelvis and belt
+  lathe([[0.001, -0.09], [0.13, -0.085], [0.165, -0.03], [0.17, 0.05], [0.001, 0.06]], trousers, 0, hips, 0.72);
+  lathe([[0.172, 0], [0.172, 0.045]], belt, 0.035, hips, 0.73);
+  mesh(new THREE.BoxGeometry(0.06, 0.04, 0.02), buckle, 0, 0.057, 0.128, hips);
+  // torso: shirt, with the vest over it from the waist to the chest
+  lathe([[0.15, 0], [0.16, 0.12], [0.185, 0.3], [0.19, 0.42], [0.15, 0.5], [0.06, 0.54], [0.001, 0.545]], shirt, 0.06, hips, 0.66);
+  lathe([[0.158, 0], [0.168, 0.12], [0.194, 0.3], [0.198, 0.4], [0.17, 0.46], [0.1, 0.48]], vest, 0.065, hips, 0.69);
+  for (const y of [0.15, 0.26]) lathe([[0.172 + y * 0.09, 0], [0.174 + y * 0.09, 0.032]], reflect, 0.065 + y, hips, 0.7);
+  for (const sx of [-1, 1]) mesh(new THREE.BoxGeometry(0.03, 0.2, 0.01), reflect, sx * 0.08, 0.43, 0.125, hips).rotation.z = sx * 0.12; // braces
+  // neck and head
+  mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.1, 14), skin, 0, 0.62, 0.005, hips);
+  const head = new THREE.Group();
+  head.position.set(0, 0.745, 0.012);
+  hips.add(head);
+  mesh(new THREE.SphereGeometry(0.098, 24, 18), skin, 0, 0, 0, head).scale.set(0.9, 1.1, 0.98);
+  mesh(new THREE.SphereGeometry(0.07, 16, 12), skin, 0, -0.06, 0.025, head).scale.set(1, 0.7, 1); // jaw
+  // hair: a cap tilted back so the forehead stays free, and the back of the head
+  const cap = mesh(new THREE.SphereGeometry(0.101, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.42), hair, 0, 0.012, -0.008, head);
+  cap.scale.set(0.93, 1.08, 1);
+  cap.rotation.x = -0.45;
+  mesh(new THREE.SphereGeometry(0.095, 20, 12, Math.PI * 0.6, Math.PI * 0.8, Math.PI * 0.3, Math.PI * 0.4), hair, 0, -0.005, -0.006, head).scale.set(0.94, 1.08, 1);
+  mesh(new THREE.ConeGeometry(0.016, 0.04, 8).rotateX(Math.PI / 2), skin, 0, -0.012, 0.1, head); // nose
+  for (const sx of [-1, 1]) {
+    mesh(new THREE.SphereGeometry(0.012, 10, 8), dark, sx * 0.034, 0.016, 0.084, head); // eyes
+    mesh(new THREE.BoxGeometry(0.032, 0.006, 0.01), hair, sx * 0.035, 0.042, 0.088, head).rotation.z = -sx * 0.12; // brows
+    mesh(new THREE.SphereGeometry(0.022, 10, 8), skin, sx * 0.09, 0.0, 0, head).scale.set(0.45, 1, 0.8); // ears
+  }
+  mesh(new THREE.BoxGeometry(0.04, 0.006, 0.01), m(0x9a5a4a, 0.6), 0, -0.05, 0.088, head); // mouth
+  // safety helmet with brim and ridge
+  const hat = mesh(new THREE.SphereGeometry(0.118, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2), helmet, 0, 0.035, -0.005, head);
+  hat.scale.set(1, 0.92, 1.1);
+  mesh(new THREE.CylinderGeometry(0.128, 0.13, 0.012, 28), helmet, 0, 0.037, 0.005, head).scale.set(1, 1, 1.12);
+  mesh(new THREE.BoxGeometry(0.1, 0.012, 0.05), helmet, 0, 0.037, 0.125, head); // peak
+  mesh(new THREE.BoxGeometry(0.022, 0.03, 0.2), helmet, 0, 0.128, 0, head).scale.set(1, 1, 1.05); // ridge
 
   const arms = [-1, 1].map((sx) => {
     const sh = new THREE.Group();
     sh.position.set(sx * 0.215, 0.52, 0);
     hips.add(sh);
-    mesh(new THREE.CapsuleGeometry(0.05, 0.24, 4, 10), vest, 0, -0.14, 0, sh);
+    mesh(new THREE.SphereGeometry(0.056, 16, 12), shirt, 0, -0.01, 0, sh); // shoulder
+    mesh(new THREE.CapsuleGeometry(0.052, 0.22, 6, 14), shirt, 0, -0.15, 0, sh); // upper arm (sleeve)
     const fore = new THREE.Group();
     fore.position.set(0, -0.3, 0);
     sh.add(fore);
-    mesh(new THREE.CapsuleGeometry(0.043, 0.22, 4, 10), shirt, 0, -0.13, 0, fore);
-    mesh(new THREE.SphereGeometry(0.048, 12, 8), skin, 0, -0.28, 0, fore);
+    mesh(new THREE.SphereGeometry(0.047, 12, 10), shirt, 0, 0, 0, fore); // elbow
+    mesh(new THREE.CapsuleGeometry(0.042, 0.18, 6, 12), shirt, 0, -0.11, 0, fore).scale.set(1, 1, 0.92);
+    mesh(new THREE.CylinderGeometry(0.044, 0.04, 0.04, 12), glove, 0, -0.215, 0, fore); // cuff
+    const hand = mesh(new THREE.SphereGeometry(0.045, 14, 10), glove, 0, -0.27, 0.005, fore);
+    hand.scale.set(0.78, 1.15, 0.6);
+    mesh(new THREE.CapsuleGeometry(0.014, 0.03, 4, 8), glove, sx * -0.03, -0.25, 0.022, fore).rotation.z = sx * 0.6; // thumb
     return { sh, fore };
   });
   const legs = [-1, 1].map((sx) => {
     const hip = new THREE.Group();
-    hip.position.set(sx * 0.1, -0.03, 0);
+    hip.position.set(sx * 0.095, -0.03, 0);
     hips.add(hip);
-    mesh(new THREE.CapsuleGeometry(0.07, 0.32, 4, 10), trousers, 0, -0.22, 0, hip);
+    mesh(new THREE.CapsuleGeometry(0.075, 0.3, 6, 14), trousers, 0, -0.21, 0, hip).scale.set(1, 1, 1.05); // thigh
     const knee = new THREE.Group();
     knee.position.set(0, -0.44, 0);
     hip.add(knee);
-    mesh(new THREE.CapsuleGeometry(0.058, 0.32, 4, 10), trousers, 0, -0.21, 0, knee);
-    mesh(new THREE.BoxGeometry(0.1, 0.07, 0.24), shoe, 0, -0.44, 0.05, knee);
+    mesh(new THREE.SphereGeometry(0.066, 12, 10), trousers, 0, 0, 0.004, knee);
+    mesh(new THREE.CapsuleGeometry(0.06, 0.28, 6, 14), trousers, 0, -0.19, 0, knee); // shin
+    mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.03, 16), reflect, 0, -0.27, 0, knee); // reflective band
+    // safety boot: shaft, rounded toe cap and sole
+    mesh(new THREE.CylinderGeometry(0.062, 0.066, 0.1, 16), boot, 0, -0.39, 0, knee);
+    const toe = mesh(new THREE.SphereGeometry(0.06, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), boot, 0, -0.43, 0.06, knee);
+    toe.scale.set(0.95, 0.75, 1.5);
+    mesh(new THREE.BoxGeometry(0.105, 0.025, 0.21), sole, 0, -0.432, 0.035, knee);
     return { hip, knee };
   });
   return { root, hips, arms, legs };

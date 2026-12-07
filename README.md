@@ -30,6 +30,7 @@ Blender is found automatically in `C:\Program Files\Blender Foundation\…`. If 
 | Production operators, hand trolleys, bubble wrap, wall conveyor | `src/operator.js` |
 | Palletizing station: CTU-2 return trip, infeed conveyor, robot R2 stacking pallets | `src/palletizer.js` |
 | People on foot in the rack warehouse: pallet jack operator, picker with a DeskRack cart, rules with the forklift | `src/floorworkers.js` |
+| Surroundings and hall details (looks only): sky, yard, road, trucks at the receiving doors, parking, fence, trees, neighbouring halls, hills; wall cladding, plinth, roof steel, skylights, extinguishers, exit | `src/environment.js` |
 | Production warehouse from the floor plan, AMR lanes and locations | `src/layout.js` |
 | Lane graph + shortest path | `src/pathfinding.js` |
 | Forklift motion (drive / turn / creep / lift) | `src/forklift.js` |

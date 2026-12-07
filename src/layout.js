@@ -487,7 +487,9 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   // halls has real openings at the production doors (every door into the production hall) and
   // is only drawn from inside a hall.
   const wallMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.9 });
+  const ceilMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, roughness: 0.9 });
   const sharedWalls = [];
+  const rooms = [];
   const prodDoors = new Set(
     pc ? cfg.aisles.map((_, k) => k).filter((k) => aisleZ(k) - 1.7 > zTop && aisleZ(k) + 1.7 < zBot) : [],
   );
@@ -515,6 +517,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   function room(x0, x1, z0, z1, shared) {
     const zc = (z0 + z1) / 2, xc = (x0 + x1) / 2;
     const box = { x0, x1, z0, z1 };
+    rooms.push(box);
     // -X wall (faces +X), +X wall (faces -X), -Z wall, +Z wall
     const hole = (side) =>
       shared === side && pc ? doorHoles.map((d) => ({ c: side === 'minX' ? zc - d.z : d.z - zc, w: d.w, h: d.h })) : [];
@@ -530,7 +533,7 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       root.add(m);
       if (side === shared) sharedWalls.push({ mesh: m, box });
     }
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), wallMat);
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), ceilMat);
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(xc, roomH, zc);
     root.add(ceil);
@@ -738,6 +741,8 @@ export function buildWarehouse(scene, cfg, models, renderer) {
       wallX, shutter: st && prodDoor >= 0 ? doors[prodDoor] : null, doorZ: handZ, cfg: pc,
     },
     updateWalls,
+    // the building shell, for the surroundings and the hall details (environment.js)
+    shell: { wallX, roomH, rooms, wallMat, ceilMat, doorZ: cfg.aisles.map((_, k) => aisleZ(k)), receivingZ: cfg.aisles.map((_, k) => aisleZ(k)).filter((_, k) => !prodDoors.has(k)) },
     home: { node: home, yaw: Math.PI },
     putPallet,
     bounds: { xMin, xMax, zMin, zMax },

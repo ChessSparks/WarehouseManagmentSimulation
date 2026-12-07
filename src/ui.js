@@ -369,13 +369,24 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     layout.lanes.visible = !layout.lanes.visible;
     toggle('btn-lanes', layout.lanes.visible);
   };
+  // hide / show the side panel (remembered between visits)
+  const hudToggle = $('hud-toggle');
+  function setHud(open) {
+    $('hud').classList.toggle('collapsed', !open);
+    hudToggle.textContent = open ? '«' : '»';
+    hudToggle.title = open ? 'Hide the side panel' : 'Show the side panel';
+    try { localStorage.setItem('hudOpen', open ? '1' : '0'); } catch {}
+  }
+  hudToggle.onclick = () => setHud($('hud').classList.contains('collapsed'));
+  try { if (localStorage.getItem('hudOpen') === '0') setHud(false); } catch {}
+
   $('btn-overview').onclick = () => {
     if (overview) flyTo(overview.pos, overview.target);
   };
   $('btn-topdown').onclick = () => {
     // fit the whole floor plan into the part of the screen the panel doesn't cover
     const b = layout.bounds;
-    const hud = $('hud').getBoundingClientRect().right + 12;
+    const hud = $('hud').classList.contains('collapsed') ? 0 : $('hud').getBoundingClientRect().right + 12;
     const free = Math.max(0.3, (innerWidth - hud) / innerWidth);
     const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const w = (b.xMax - b.xMin) * 1.06, d = (b.zMax - b.zMin) * 1.06;
