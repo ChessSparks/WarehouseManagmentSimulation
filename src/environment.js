@@ -339,11 +339,12 @@ export function buildEnvironment(scene, layout, renderer) {
   });
   if (loadBay) {
     // the loading area: a yellow box in front of the trailer, marked LOADING
-    const z = loadBay.z, x0 = xMax + 1.6, x1 = xMax + 3.6;
-    line(x0, z - 4.6, x1, z - 4.6, 0.12, yellowPaint);
-    line(x0, z + 4.6, x1, z + 4.6, 0.12, yellowPaint);
-    line(x0, z - 4.6, x0, z + 4.6, 0.12, yellowPaint);
-    line(x1, z - 4.6, x1, z + 4.6, 0.12, yellowPaint);
+    // long enough for a truckload of 10 pallets in a row (yardloading.js)
+    const z = loadBay.z, x0 = xMax + 1.6, x1 = xMax + 3.6, hz = 7.0;
+    line(x0, z - hz, x1, z - hz, 0.12, yellowPaint);
+    line(x0, z + hz, x1, z + hz, 0.12, yellowPaint);
+    line(x0, z - hz, x0, z + hz, 0.12, yellowPaint);
+    line(x1, z - hz, x1, z + hz, 0.12, yellowPaint);
     const txt = new THREE.Mesh(
       new THREE.PlaneGeometry(2.6, 0.5),
       new THREE.MeshBasicMaterial({

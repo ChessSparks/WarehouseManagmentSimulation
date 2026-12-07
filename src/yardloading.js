@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { FORK_CENTER } from './layout.js';
 
 const V = (x, z) => new THREE.Vector3(x, 0, z);
-const STAGED = 6; // pallets with boxes waiting in the loading area per truck
+const STAGED = 10; // pallets with goods waiting in the loading area: a full truck (10 in a row)
+const GAP = 1.4; // their spacing across the loading area
 const PITCH = 1.25; // a pallet's place along the trailer
 const SHIFT_SPEED = 0.6; // m/s, the trailer's moving floor
 
@@ -41,7 +42,7 @@ export class TruckLoading {
   _stage() {
     for (let k = 0; k < STAGED; k++) {
       const p = this.makePallet();
-      p.position.set(this.bay.stageX, 0, this.bay.z + (k - (STAGED - 1) / 2) * 1.5);
+      p.position.set(this.bay.stageX, 0, this.bay.z + (k - (STAGED - 1) / 2) * GAP);
       p.rotation.set(0, -Math.PI / 2, 0);
       this.parent.add(p);
       this.staged.push(p);
