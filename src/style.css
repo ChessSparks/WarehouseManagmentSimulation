@@ -66,6 +66,20 @@ button:disabled { opacity: 0.4; cursor: default; }
 #tasks li button { margin-left: 6px; padding: 0 6px; font-size: 11px; }
 
 .log-section { flex: 1; min-height: 100px; display: flex; flex-direction: column; }
+
+/* accordion sections: the header folds the section away (everything but the header) */
+#hud > section > h2 { cursor: pointer; user-select: none; margin-bottom: 6px; }
+#hud > section > h2::before {
+  content: '▾'; display: inline-block; width: 14px; margin-right: 2px; color: #6b7686;
+  transition: transform 0.15s ease;
+}
+#hud > section > h2 { justify-content: flex-start; }
+#hud > section > h2 > button { margin-left: auto; }
+#hud > section > h2:hover { color: #c3cbd6; }
+#hud > section.folded > h2 { margin-bottom: 0; }
+#hud > section.folded > h2::before { transform: rotate(-90deg); }
+#hud > section.folded > :not(h2) { display: none !important; }
+#hud > section.log-section.folded { flex: 0 0 auto; min-height: 0; }
 #log { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; font-family: Consolas, monospace; font-size: 11.5px; color: #aab4c2; }
 #log li { padding: 1px 0; }
 #log li b { color: #6b7686; font-weight: 400; margin-right: 6px; }

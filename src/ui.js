@@ -361,6 +361,22 @@ export function setupUI({ scene, camera, renderer, controls, layout, forklift, l
     }
   }
 
+  // the side panel's sections are accordions: a click on a section's header folds it away or opens
+  // it again (buttons in a header keep working); which are folded is remembered between visits
+  const FOLD_KEY = 'hud-folded';
+  const folded = new Set(JSON.parse(localStorage.getItem(FOLD_KEY) ?? '[]'));
+  const sectionKey = (sec) => sec.id || sec.querySelector('h2')?.firstChild?.textContent?.trim() || '';
+  for (const sec of document.querySelectorAll('#hud > section')) sec.classList.toggle('folded', folded.has(sectionKey(sec)));
+  $('hud').addEventListener('click', (e) => {
+    const h = e.target.closest('h2');
+    if (!h || e.target.closest('button') || h.parentElement?.parentElement !== $('hud')) return;
+    const sec = h.parentElement;
+    const key = sectionKey(sec);
+    if (sec.classList.toggle('folded')) folded.add(key);
+    else folded.delete(key);
+    localStorage.setItem(FOLD_KEY, JSON.stringify([...folded]));
+  });
+
   $('selection').addEventListener('click', (e) => {
     const act = e.target.dataset?.act;
     if (!act || !selected) return;
