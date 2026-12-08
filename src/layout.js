@@ -566,7 +566,10 @@ export function buildWarehouse(scene, cfg, models, renderer) {
         box.gaps[side] = [...(box.gaps[side] ?? []), [cut[0] - 0.01, cut[1] + 0.01]];
         for (const [a, b] of [[lo, Math.min(hi, cut[0])], [Math.max(lo, cut[1]), hi]]) {
           if (b - a < 0.01) continue;
-          const piece = wallMesh(b - a, []);
+          // openings in this piece, centred on it (the same direction along it as the whole wall)
+          const mid = (a + b) / 2, dir = Math.sign(local[side](1) - local[side](0));
+          const holes = (extraHoles[side] ?? []).filter((d) => d.at > a && d.at < b).map((d) => ({ ...d, c: dir * (d.at - mid) }));
+          const piece = wallMesh(b - a, holes);
           piece.position.set(alongX ? (a + b) / 2 : x, 0, alongX ? z : (a + b) / 2);
           piece.rotation.y = ry;
           root.add(piece);
@@ -594,10 +597,14 @@ export function buildWarehouse(scene, cfg, models, renderer) {
   room(wallX, xMax, zMin, zMax, [...(pc ? ['minX'] : []), ...(asrs ? [rackSide] : [])], {
     maxX: dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })),
   }, asrs ? { [rackSide]: [wallX, xMax] } : {});
-  // the AS/RS: dock doors in its back wall (+X), where it is filled from trucks; its wall only along
-  // the production hall
-  if (asrs) room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, [asrsSide], { maxX: asrs.dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })) }, { [asrsSide]: [wallX, xMax] });
-  if (pc) room(pX0, wallX, zTop, zBot, [...(annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']), ...(asrs ? [asrs.u > 0 ? 'minZ' : 'maxZ'] : [])]);
+  // the AS/RS: dock doors in its back wall (+X), where it is filled from trucks; open to the rack
+  // hall (no wall between them); toward the production hall a wall with an opening where its
+  // conveyor B runs through, wide enough to walk through to the start of conveyor C too
+  const asrsGap = asrs && pc ? [{ at: asrs.x0 + 1.95, w: 3.7, h: 3.2 }] : [];
+  if (asrs) {
+    room(asrs.x0, asrs.x1, asrs.z0, asrs.z1, [asrsSide], { maxX: asrs.dockZ.map((z) => ({ at: z, w: 3.0, h: 4.4 })), [asrsSide]: asrsGap }, { [asrsSide]: [wallX, asrs.x1] });
+  }
+  if (pc) room(pX0, wallX, zTop, zBot, [...(annexDoor >= 0 ? ['maxX', 'minZ'] : ['maxX']), ...(asrs ? [rackSide] : [])], asrs ? { [rackSide]: asrsGap } : {});
   const storeSlots = [];
   if (annexDoor >= 0) {
     room(aX0, wallX, zMin, zTop, ['maxX', 'maxZ']);

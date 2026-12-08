@@ -13,8 +13,8 @@ import { buildFigure } from './operator.js';
  *
  * Front (-X end, toward the production hall): the layout of adjustments.png, static (for show,
  * nothing moves there; the same either side of the rack hall, mirrored). Three separate box
- * conveyors (with boxes on them): C along the wall shared with the production hall, B down the
- * whole -X wall, A down the middle with 4 desk racks each side; between them and A an operator
+ * conveyors (with boxes on them): C along the production hall's wall, B down the whole -X wall and
+ * a little on into the production hall (through an opening in the wall), A down the middle with 4 desk racks each side; between them and A an operator
  * pushing a trolley on each side. 3 work tables with seated operators between B and the pallet
  * places, a parked forklift, 8 pallet places beyond A's end toward the outer wall, 6 carton racks
  * at the C end beside the desk racks with an operator pushing a trolley beside them. The hall is a
@@ -537,13 +537,14 @@ export class AutomatedWarehouse {
     const frame = [], rollers = [], legs = [];
     const zi = (az) => az + g.inOff;
     // the front (static, for boxes): C along the production hall's wall, B down the -X wall and A
-    // down the middle; three separate conveyors, with a gap between them
+    // down the middle; three separate conveyors, with a gap between them (B runs on a little into
+    // the production hall, through an opening in the wall)
     const B = (x, z) => new THREE.Vector3(x, BH, z);
     const cIn = g.zC + (BW / 2) * g.f; // C's inner edge
     const GAP_C = 1.2;
     this.boxLines = [
       [B(g.xB + BW / 2 + GAP_C, g.zC), B(g.xCEnd, g.zC)],
-      [B(g.xB, cIn + GAP_C * g.f), B(g.xB, g.zBEnd)],
+      [B(g.xB, g.zSh - 3.0 * g.f), B(g.xB, g.zBEnd)], // B: on into the production hall, past C's start
       [B(g.xA, cIn + GAP_C * g.f), B(g.xA, g.zAEnd)],
     ];
     for (const [a, b] of this.boxLines) this._belt(a, b);

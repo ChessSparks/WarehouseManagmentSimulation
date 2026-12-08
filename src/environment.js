@@ -667,9 +667,21 @@ export function buildEnvironment(scene, layout, renderer) {
       roof.add(sl);
       for (const sx of [-1, 1]) box(0.08, 0.1, d - 4, frameMat, x + sx * 0.84, roomH - 0.06, (r.z0 + r.z1) / 2, roof, false);
     }
-    // bracing: a column at each beam end on the long walls, standing proud of the wall
-    for (let x = r.x0 + 1; x < r.x1 - 0.5; x += 6) {
-      for (const [z, sz, side] of [[r.z0, 1, 'z0'], [r.z1, -1, 'z1']]) box(0.3, roomH - 0.1, 0.18, steel, x, (roomH - 0.1) / 2, z + sz * 0.1, onWall(r, side), false);
+    // bracing: a column at each beam end on the long walls, standing proud of the wall; where a
+    // hall is open to the next (no wall), only a few slim free-standing columns on the line, every
+    // 18 m (drawn once, by the AS/RS), so they don't get in the way
+    const asrsG = layout.asrs;
+    const isAsrs = asrsG && r.x0 === asrsG.x0 && r.z0 === asrsG.z0;
+    for (let x = r.x0 + 1, k = 0; x < r.x1 - 0.5; x += 6, k++) {
+      for (const [z, sz, side, key] of [[r.z0, 1, 'z0', 'minZ'], [r.z1, -1, 'z1', 'maxZ']]) {
+        const open = r.open?.[key];
+        if ((r.gaps?.[key] ?? []).some(([g0, g1]) => x > g0 - 0.3 && x < g1 + 0.3) && !(open && x > open[0] && x < open[1])) continue; // an opening
+        if (open && x > open[0] - 0.5 && x < open[1] + 0.5) {
+          if (isAsrs && k % 3 === 0 && k > 0) box(0.2, roomH - 0.1, 0.2, steel, x, (roomH - 0.1) / 2, z, root, false);
+          continue;
+        }
+        box(0.3, roomH - 0.1, 0.18, steel, x, (roomH - 0.1) / 2, z + sz * 0.1, onWall(r, side), false);
+      }
     }
   }
 
